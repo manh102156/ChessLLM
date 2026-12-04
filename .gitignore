@@ -1,0 +1,24 @@
+# Du lieu PGN, trong so mo hinh va bien ban van dau (nang, khong day len GitHub)
+data/
+checkpoints/
+checkpoints_test/
+saved_games/
+*.pgn
+*.pgn.zst
+*.zip
+*.pt
+*.pth
+*.onnx
+*.bin
+*.npy
+stockfish.exe
+stockfish
+
+# Python & IDE
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.vscode/
+.idea/
+.DS_Store
