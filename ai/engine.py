@@ -13,7 +13,7 @@ from ai.network import ChessGPT
 
 # Bộ máy suy luận (Inference Engine) kết nối mạng Transformer ChessGPT với trạng thái bàn cờ
 class ChessLLMEngine:
-    # Khởi tạo mô hình ở chế độ đánh giá (eval), nạp trọng số đã huấn luyện và làm nóng nhân CUDA
+    # Khởi tạo mô hình ở chế độ đánh giá (eval), tự đọc model_config từ checkpoint và làm nóng nhân CUDA
     def __init__(
         self,
         checkpoint_path=Config.BEST_MODEL_PATH,
@@ -21,22 +21,41 @@ class ChessLLMEngine:
         device=Config.DEVICE,
     ):
         self.device = device
+        if not os.path.exists(vocab_path):
+            fallback_vocab = os.path.join(Config.CHECKPOINT_DIR, "vocab.json")
+            if os.path.exists(fallback_vocab):
+                vocab_path = fallback_vocab
+
         self.tokenizer = ChessTokenizer.load(vocab_path)
-        self.model = ChessGPT(
-            vocab_size=self.tokenizer.vocab_size,
-            context_length=Config.CONTEXT_LENGTH,
-            embed_dim=Config.EMBED_DIM,
-            num_heads=Config.NUM_HEADS,
-            num_layers=Config.NUM_LAYERS,
-            dropout=0.0,
-            pad_id=self.tokenizer.pad_id,
-        ).to(self.device)
+
+        ckpt = None
+        model_cfg = {
+            "vocab_size": self.tokenizer.vocab_size,
+            "context_length": Config.CONTEXT_LENGTH,
+            "embed_dim": Config.EMBED_DIM,
+            "num_heads": Config.NUM_HEADS,
+            "num_layers": Config.NUM_LAYERS,
+            "dropout": 0.0,
+            "pad_id": self.tokenizer.pad_id,
+        }
 
         if os.path.exists(checkpoint_path):
             ckpt = torch.load(
                 checkpoint_path, map_location=self.device, weights_only=False
             )
-            raw_state = ckpt["model_state_dict"] if "model_state_dict" in ckpt else ckpt
+            if isinstance(ckpt, dict) and "model_config" in ckpt:
+                model_cfg.update(ckpt["model_config"])
+                model_cfg["dropout"] = 0.0
+
+        self.context_length = int(model_cfg["context_length"])
+        self.model = ChessGPT(**model_cfg).to(self.device)
+
+        if ckpt is not None:
+            raw_state = (
+                ckpt["model_state_dict"]
+                if isinstance(ckpt, dict) and "model_state_dict" in ckpt
+                else ckpt
+            )
             self.model.load_state_dict(raw_state, strict=True)
 
         self.model.eval()
@@ -58,8 +77,8 @@ class ChessLLMEngine:
             for m in uci_history
             if m in self.tokenizer.token_to_id
         ]
-        if len(token_ids) > Config.CONTEXT_LENGTH:
-            token_ids = token_ids[-Config.CONTEXT_LENGTH :]
+        if len(token_ids) > self.context_length:
+            token_ids = token_ids[-self.context_length :]
         return torch.tensor([token_ids], dtype=torch.long, device=self.device)
 
     # Suy luận phân phối xác suất có điều chỉnh nhiệt độ (Temperature) và lọc Top-K nước đi hợp lệ
@@ -70,7 +89,6 @@ class ChessLLMEngine:
             return []
 
         try:
-            # Lấy vector Logits dự đoán tại bước thời gian cuối cùng và chia tỷ lệ nhiệt độ (Temperature Scaling)
             x = self._get_context_tensor(board)
             logits, _ = self.model(x)
             next_token_logits = logits[0, -1, :] / max(temperature, 1e-5)
@@ -110,7 +128,6 @@ class ChessLLMEngine:
         except Exception:
             pass
 
-        # Trả về nước đi chiến thuật dự phòng trong trường hợp ngoại lệ
         fallback_move = self._heuristic_fallback_move(board, legal_moves)
         return [(fallback_move.uci(), board.san(fallback_move), 1.0)]
 
@@ -155,10 +172,12 @@ class ChessLLMEngine:
         return random.choice(best_candidates)
 
 
-# Lớp điều khiển các Bot đối thủ tự động theo 3 cấp độ: RandomBot, GreedyBot và Stockfish (Elo 1320)
+# Lớp điều khiển các Bot đối thủ tự động theo 3 cấp độ: RandomBot, GreedyBot và Stockfish (tùy chỉnh Elo)
 class OpponentBot:
-    def __init__(self, mode="greedy"):
+    def __init__(self, mode="greedy", stockfish_elo=1320, time_limit=0.05):
         self.mode = mode
+        self.stockfish_elo = stockfish_elo
+        self.time_limit = time_limit
         self.sf_engine = None
         if self.mode == "stockfish":
             sf_path = getattr(Config, "STOCKFISH_PATH", "")
@@ -166,9 +185,10 @@ class OpponentBot:
                 sf_path = shutil.which("stockfish")
             if sf_path:
                 self.sf_engine = chess.engine.SimpleEngine.popen_uci(sf_path)
-                self.sf_engine.configure({"UCI_LimitStrength": True, "UCI_Elo": 1320})
+                self.sf_engine.configure(
+                    {"UCI_LimitStrength": True, "UCI_Elo": int(stockfish_elo)}
+                )
 
-    # Chọn nước đi cho Bot đối thủ theo chế độ: random, greedy hoặc stockfish (Elo 1320)
     def select_move(self, board: chess.Board):
         legal_moves = list(board.legal_moves)
         if not legal_moves:
@@ -177,11 +197,8 @@ class OpponentBot:
             return random.choice(legal_moves)
         if self.mode == "stockfish" and self.sf_engine is not None:
             try:
-                # Giới hạn độ sâu tìm kiếm depth=1 ở 100 nước đầu và nâng lên depth=2 ở tàn cuộc để dứt điểm nhanh
-                cur_depth = 2 if len(board.move_stack) > 100 else 1
-                cur_time = 0.02 if cur_depth == 2 else 0.01
                 return self.sf_engine.play(
-                    board, chess.engine.Limit(depth=cur_depth, time=cur_time)
+                    board, chess.engine.Limit(time=self.time_limit)
                 ).move
             except Exception:
                 pass
