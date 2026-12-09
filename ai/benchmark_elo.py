@@ -1,7 +1,6 @@
 import os
 import csv
 import json
-import math
 import time
 import argparse
 import chess
@@ -9,15 +8,13 @@ from tqdm import tqdm
 
 from config import Config
 from ai.engine import ChessLLMEngine, OpponentBot
-from game.tactical_ai import select_tactical_move
+from game.tactical_ai import select_tactical_move, is_cpp_search_available
 
 
-# Ước lượng Elo tối đa theo mô hình xác suất logistic từ kết quả đấu qua nhiều mốc Stockfish
 def estimate_elo_logistic(ladder_results: list) -> dict:
     if not ladder_results:
         return {"estimated_elo": None, "method": "logistic_mle"}
 
-    # Tìm Elo R trong [600, 2800] cực tiểu hóa sai số bình phương giữa điểm kỳ vọng và điểm thực tế
     def expected_score(r_model: float, r_opp: float) -> float:
         return 1.0 / (1.0 + 10.0 ** ((r_opp - r_model) / 400.0))
 
@@ -41,7 +38,6 @@ def estimate_elo_logistic(ladder_results: list) -> dict:
     }
 
 
-# Chạy Elo Calibration Ladder đấu luân phiên Trắng/Đen với Stockfish qua các mốc Elo chuẩn
 def run_elo_ladder(
     engine,
     elo_levels=(1320, 1500, 1700, 1900, 2100),
@@ -49,6 +45,7 @@ def run_elo_ladder(
     difficulty: str = "max",
     sf_time_limit: float = 0.05,
     max_plies: int = 160,
+    policy_weight_cp: int = None,
 ):
     results = []
     for sf_elo in elo_levels:
@@ -78,7 +75,12 @@ def run_elo_ladder(
                 while not board.is_game_over(claim_draw=True) and len(board.move_stack) < max_plies:
                     if board.turn == llm_color:
                         t0 = time.perf_counter()
-                        move = select_tactical_move(board, engine, difficulty=difficulty)
+                        move = select_tactical_move(
+                            board,
+                            engine,
+                            difficulty=difficulty,
+                            policy_weight_cp=policy_weight_cp,
+                        )
                         total_move_ms += (time.perf_counter() - t0) * 1000.0
                         llm_moves_count += 1
                     else:
@@ -101,7 +103,6 @@ def run_elo_ladder(
                     else:
                         losses += 1
                 else:
-                    # Phân định theo vật chất nếu chạm giới hạn max_plies
                     if len(board.move_stack) >= max_plies and not board.is_game_over(claim_draw=True):
                         w_mat = sum(len(board.pieces(pt, chess.WHITE)) * v for pt, v in Config.PIECE_VALUES.items())
                         b_mat = sum(len(board.pieces(pt, chess.BLACK)) * v for pt, v in Config.PIECE_VALUES.items())
@@ -132,7 +133,7 @@ def run_elo_ladder(
         results.append(row)
         print(
             f"[Ladder] Stockfish {sf_elo}: W {wins} / D {draws} / L {losses} "
-            f"(Score: {score_rate:.1f}% | Avg LLM time: {avg_ms:.1f} ms)"
+            f"(Score: {score_rate:.1f}% | Avg plies: {row['avg_plies']:.1f} | Avg time: {avg_ms:.1f} ms)"
         )
 
     elo_summary = estimate_elo_logistic(results)
@@ -140,12 +141,12 @@ def run_elo_ladder(
     return results, elo_summary
 
 
-# Đánh giá khả năng giải thế cờ chiến thuật trên bộ Lichess Puzzles (CSV tải từ database.lichess.org -> tab Puzzles)
 def run_puzzle_benchmark(
     engine,
     puzzle_csv_path: str,
     max_per_band: int = 334,
     difficulty: str = "max",
+    policy_weight_cp: int = None,
 ):
     if not os.path.exists(puzzle_csv_path):
         print(f"Bỏ qua Puzzle Benchmark: không tìm thấy file '{puzzle_csv_path}'.")
@@ -187,12 +188,15 @@ def run_puzzle_benchmark(
         for fen, moves, _ in tqdm(items, desc=f"Puzzles {name}", leave=False):
             board = chess.Board(fen)
             try:
-                # Nước đầu tiên trong Lichess Puzzle là nước vừa đi của đối phương
                 board.push_uci(moves[0])
                 expected_uci = moves[1]
-                pred_move = select_tactical_move(board, engine, difficulty=difficulty)
+                pred_move = select_tactical_move(
+                    board,
+                    engine,
+                    difficulty=difficulty,
+                    policy_weight_cp=policy_weight_cp,
+                )
                 if pred_move is not None:
-                    # Tính đúng nếu khớp nước lời giải HOẶC chiếu hết ngay trong 1 nước
                     if pred_move.uci() == expected_uci:
                         solved += 1
                     else:
@@ -220,15 +224,15 @@ def run_puzzle_benchmark(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Đo Elo chuẩn hóa qua Calibration Ladder và Lichess Puzzles"
+        description="Đo Elo chuẩn hóa qua Calibration Ladder, Ablation Study và Lichess Puzzles"
     )
-    parser.add_argument("--backend", choices=["torch", "onnx"], default="torch")
+    parser.add_argument("--backend", choices=["torch", "onnx"], default="onnx")
     parser.add_argument("--checkpoint", type=str, default=Config.BEST_MODEL_PATH)
     parser.add_argument("--onnx-path", type=str, default=Config.ONNX_INT8_MODEL_PATH)
     parser.add_argument("--vocab", type=str, default=Config.VOCAB_PATH)
     parser.add_argument(
         "--difficulty",
-        choices=["beginner", "amateur", "club", "max"],
+        choices=["beginner", "amateur", "club", "max", "pure_llm", "pure_search"],
         default="max",
     )
     parser.add_argument("--games", type=int, default=20, help="Số ván mỗi mốc Stockfish (nên dùng 20-40)")
@@ -238,11 +242,22 @@ def main():
         nargs="+",
         default=[1320, 1500, 1700, 1900, 2100],
     )
+    parser.add_argument(
+        "--policy-weight",
+        type=int,
+        default=None,
+        help="Ghi đè policy_weight_cp (vd: 0, 15, 25, 40) để tinh chỉnh hệ lai",
+    )
     parser.add_argument("--puzzle-csv", type=str, default="")
     parser.add_argument("--out", type=str, default=os.path.join(Config.CHECKPOINT_DIR, "elo_benchmark.json"))
     args = parser.parse_args()
 
-    if args.backend == "onnx":
+    cpp_status = "ACTIVE (C++ Search Core)" if is_cpp_search_available() else "FALLBACK (Python v2)"
+    print(f"[Engine] Backend: {args.backend} | Difficulty: {args.difficulty} | Search: {cpp_status}")
+
+    if args.difficulty == "pure_search":
+        engine = None
+    elif args.backend == "onnx":
         from ai.onnx_engine import ChessONNXEngine
 
         engine = ChessONNXEngine(onnx_path=args.onnx_path, vocab_path=args.vocab)
@@ -254,11 +269,15 @@ def main():
         elo_levels=tuple(args.elos),
         games_per_level=args.games,
         difficulty=args.difficulty,
+        policy_weight_cp=args.policy_weight,
     )
 
     puzzle_report = (
         run_puzzle_benchmark(
-            engine=engine, puzzle_csv_path=args.puzzle_csv, difficulty=args.difficulty
+            engine=engine,
+            puzzle_csv_path=args.puzzle_csv,
+            difficulty=args.difficulty,
+            policy_weight_cp=args.policy_weight,
         )
         if args.puzzle_csv
         else None
@@ -267,6 +286,8 @@ def main():
     report = {
         "backend": args.backend,
         "difficulty": args.difficulty,
+        "cpp_search_active": is_cpp_search_available(),
+        "policy_weight_cp": args.policy_weight,
         "elo_summary": elo_summary,
         "ladder_results": ladder_rows,
         "puzzle_benchmark": puzzle_report,

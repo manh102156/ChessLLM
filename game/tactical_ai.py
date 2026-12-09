@@ -1,51 +1,187 @@
-import time
+import ctypes
+import platform
 import random
+import threading
+import time
+from pathlib import Path
+
 import chess
 import chess.polyglot
 
 from config import Config
 
 
-# Cấu hình 4 cấp độ khó chuẩn cho người chơi
+# Cấu hình 4 cấp độ khó cho người chơi + 2 chế độ Ablation Study cho báo cáo học thuật
 DIFFICULTY_PROFILES = {
     "beginner": {
         "label": "Người mới",
         "elo_estimate": "950 - 1100",
-        "temperature": 1.15,
-        "top_k": 8,
+        "temperature": 1.40,
+        "top_k": 10,
         "search_mode": "none",
         "time_budget": 0.05,
+        "policy_weight_cp": 0,
     },
     "amateur": {
         "label": "Nghiệp dư",
         "elo_estimate": "1300 - 1450",
         "temperature": 0.65,
-        "top_k": 5,
-        "search_mode": "1ply",
-        "time_budget": 0.08,
+        "top_k": 6,
+        "search_mode": "cpp_hybrid",
+        "max_depth": 2,
+        "time_budget": 0.04,
+        "policy_weight_cp": 25,
     },
     "club": {
         "label": "Câu lạc bộ",
-        "elo_estimate": "1550 - 1700",
-        "temperature": 0.30,
+        "elo_estimate": "1600 - 1750",
+        "temperature": 0.25,
         "top_k": 8,
-        "search_mode": "id_alphabeta",
-        "max_depth": 3,
+        "search_mode": "cpp_hybrid",
+        "max_depth": 4,
         "time_budget": 0.15,
+        "policy_weight_cp": 25,
     },
     "max": {
         "label": "Tối đa",
-        "elo_estimate": "1650 - 1900+",
-        "temperature": 0.18,
+        "elo_estimate": "1850 - 2050",
+        "temperature": 0.15,
         "top_k": 12,
-        "search_mode": "id_alphabeta",
-        "max_depth": 6,
-        "time_budget": 0.45,
+        "search_mode": "cpp_hybrid",
+        "max_depth": 12,
+        "time_budget": 0.38,
+        "policy_weight_cp": 25,
+    },
+    # 2 chế độ chuyên dụng cho Bảng Ablation Study (Chỉ LLM vs Chỉ Search vs Hệ lai)
+    "pure_llm": {
+        "label": "Ablation: Chỉ ChessGPT 23M",
+        "elo_estimate": "Ablation",
+        "temperature": 0.15,
+        "top_k": 1,
+        "search_mode": "greedy_llm",
+        "time_budget": 0.05,
+        "policy_weight_cp": 0,
+    },
+    "pure_search": {
+        "label": "Ablation: Chỉ C++ Search",
+        "elo_estimate": "Ablation",
+        "temperature": 0.15,
+        "top_k": 0,
+        "search_mode": "cpp_only",
+        "max_depth": 12,
+        "time_budget": 0.38,
+        "policy_weight_cp": 0,
     },
 }
 
 
-# Bảng điểm vị trí Tapered Midgame / Endgame (góc nhìn Trắng a1..h8, đơn vị centipawn)
+# =====================================================================
+# Cầu nối ctypes an toàn đa luồng tới lõi C++ (search_core.dll / .so)
+# =====================================================================
+class _CppSearchBridge:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._lib = None
+        self._load_error = None
+        self._try_load()
+
+    def _try_load(self):
+        base_dir = Path(__file__).resolve().parent / "cpp_search"
+        lib_name = "search_core.dll" if platform.system() == "Windows" else "search_core.so"
+        lib_path = base_dir / lib_name
+        if not lib_path.exists():
+            self._load_error = f"Không tìm thấy {lib_path}"
+            return
+        try:
+            lib = ctypes.CDLL(str(lib_path))
+            lib.search_best_move.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_uint64),
+            ]
+            lib.search_best_move.restype = ctypes.c_int
+            self._lib = lib
+            self._load_error = None
+        except Exception as exc:
+            self._lib = None
+            self._load_error = str(exc)
+
+    @property
+    def available(self) -> bool:
+        return self._lib is not None
+
+    @property
+    def load_error(self):
+        return self._load_error
+
+    def search(
+        self,
+        board: chess.Board,
+        prob_map: dict,
+        max_depth: int,
+        time_ms: int,
+        policy_weight_cp: int,
+    ):
+        if self._lib is None:
+            return None
+
+        root_fen = board.root().fen()
+        history_uci = " ".join(m.uci() for m in board.move_stack)
+        policy_csv = ",".join(f"{uci}:{prob:.5f}" for uci, prob in prob_map.items())
+
+        out_uci = ctypes.create_string_buffer(16)
+        out_score = ctypes.c_int(0)
+        out_depth = ctypes.c_int(0)
+        out_nodes = ctypes.c_uint64(0)
+
+        with self._lock:
+            rc = self._lib.search_best_move(
+                root_fen.encode("utf-8"),
+                history_uci.encode("utf-8"),
+                policy_csv.encode("utf-8"),
+                int(max_depth),
+                int(max(1, time_ms)),
+                int(max(0, policy_weight_cp)),
+                out_uci,
+                ctypes.byref(out_score),
+                ctypes.byref(out_depth),
+                ctypes.byref(out_nodes),
+            )
+
+        if rc != 0:
+            return None
+
+        uci_str = out_uci.value.decode("utf-8", errors="ignore").strip().lower()
+        if len(uci_str) < 4 or uci_str == "0000":
+            return None
+
+        try:
+            mv = chess.Move.from_uci(uci_str)
+        except ValueError:
+            return None
+
+        if mv not in board.legal_moves:
+            return None
+        return mv
+
+
+_CPP_BRIDGE = _CppSearchBridge()
+
+
+def is_cpp_search_available() -> bool:
+    return _CPP_BRIDGE.available
+
+
+# =====================================================================
+# Dự phòng Python v2 (PeSTO + Iterative Deepening Alpha-Beta) nếu chưa build C++
+# =====================================================================
 _MG_PAWN = [
       0,   0,   0,   0,   0,   0,   0,   0,
     -35,  -1, -20, -23, -15,  24,  38, -22,
@@ -233,7 +369,6 @@ def center_manhattan_dist(sq: int) -> int:
     return max(3 - f, f - 4, 0) + max(3 - r, r - 4, 0)
 
 
-# Hàm lượng giá tĩnh Tapered (PeSTO MG/EG + Cặp Tượng + Tốt thông + Xe cột mở + Ép Vua tàn cuộc)
 def evaluate_board_cp(board: chess.Board) -> int:
     mg_w = mg_b = eg_w = eg_b = 0
     phase = 0
@@ -340,7 +475,6 @@ class _SearchTimeout(Exception):
     pass
 
 
-# Bộ tìm kiếm lai Iterative Deepening Alpha-Beta + TT + Null Move + LMR + Policy Prior (an toàn 100% khi timeout)
 class _HybridSearcher:
     def __init__(self, time_budget: float = 0.45, max_depth: int = 6):
         self.time_budget = time_budget
@@ -409,17 +543,8 @@ class _HybridSearcher:
                 alpha = score
         return alpha
 
-    def _negamax(
-        self,
-        board: chess.Board,
-        depth: int,
-        alpha: int,
-        beta: int,
-        ply: int,
-        allow_null: bool = True,
-    ) -> int:
+    def _negamax(self, board: chess.Board, depth: int, alpha: int, beta: int, ply: int, allow_null: bool = True) -> int:
         self._check_time()
-
         if ply > 0:
             if board.is_repetition(2) or board.is_insufficient_material() or board.can_claim_fifty_moves():
                 return 0
@@ -427,7 +552,6 @@ class _HybridSearcher:
         in_check = board.is_check()
         if in_check and ply < 14:
             depth += 1
-
         if depth <= 0:
             return self._quiesce(board, alpha, beta, q_depth=4)
 
@@ -449,13 +573,10 @@ class _HybridSearcher:
 
         if allow_null and depth >= 3 and not in_check and ply > 0:
             us_occ = board.occupied_co[board.turn]
-            has_non_pawn = bool(us_occ & (board.knights | board.bishops | board.rooks | board.queens))
-            if has_non_pawn:
+            if bool(us_occ & (board.knights | board.bishops | board.rooks | board.queens)):
                 board.push(chess.Move.null())
                 try:
-                    null_score = -self._negamax(
-                        board, depth - 3, -beta, -beta + 1, ply + 1, allow_null=False
-                    )
+                    null_score = -self._negamax(board, depth - 3, -beta, -beta + 1, ply + 1, allow_null=False)
                 finally:
                     board.pop()
                 if null_score >= beta:
@@ -478,9 +599,7 @@ class _HybridSearcher:
                     score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1, allow_null=True)
                 else:
                     reduction = 1 if (depth >= 3 and idx >= 4 and is_quiet and not in_check and not board.is_check()) else 0
-                    score = -self._negamax(
-                        board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, allow_null=True
-                    )
+                    score = -self._negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, allow_null=True)
                     if score > alpha and reduction > 0:
                         score = -self._negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, allow_null=True)
                     if alpha < score < beta:
@@ -503,18 +622,12 @@ class _HybridSearcher:
                 break
 
         if len(self.tt) < 120_000:
-            if best_score <= alpha_orig:
-                flag = _TT_UPPER
-            elif best_score >= beta:
-                flag = _TT_LOWER
-            else:
-                flag = _TT_EXACT
+            flag = _TT_UPPER if best_score <= alpha_orig else (_TT_LOWER if best_score >= beta else _TT_EXACT)
             self.tt[z_hash] = (depth, flag, best_score, best_move)
 
         return best_score
 
-    # Iterative Deepening trên bản sao bàn cờ (tuyệt đối không làm biến đổi board gốc khi timeout)
-    def search(self, board: chess.Board, prob_map: dict):
+    def search(self, board: chess.Board, prob_map: dict, policy_weight_cp: int = 25):
         work_board = board.copy(stack=True)
         legal_moves = list(work_board.legal_moves)
         if not legal_moves:
@@ -531,9 +644,6 @@ class _HybridSearcher:
 
         self.deadline = time.perf_counter() + self.time_budget
         self.nodes = 0
-        ply_count = len(work_board.move_stack)
-        prior_weight = 42.0 if ply_count < 12 else 28.0
-
         root_moves = sorted(
             legal_moves,
             key=lambda m: (
@@ -542,61 +652,42 @@ class _HybridSearcher:
             ),
             reverse=True,
         )
-
         best_move = root_moves[0]
         prev_score = 0
 
-        for depth in range(1, self.max_depth + 1):
+        for depth in range(1, min(self.max_depth, 6) + 1):
             try:
                 cur_best_move = root_moves[0]
                 cur_best_score = -_MATE_SCORE - 100
                 scored_root = []
-
-                if depth >= 3 and abs(prev_score) < _MATE_SCORE - 500:
-                    alpha = prev_score - 60
-                    beta = prev_score + 60
-                else:
-                    alpha = -_MATE_SCORE - 100
-                    beta = _MATE_SCORE + 100
-
-                for attempt in range(2):
-                    cur_best_score = -_MATE_SCORE - 100
-                    scored_root = []
-                    a = alpha
-                    for idx, mv in enumerate(root_moves):
-                        work_board.push(mv)
-                        try:
-                            if idx == 0:
+                alpha, beta = -_MATE_SCORE - 100, _MATE_SCORE + 100
+                a = alpha
+                for idx, mv in enumerate(root_moves):
+                    work_board.push(mv)
+                    try:
+                        if idx == 0:
+                            sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
+                        else:
+                            sc = -self._negamax(work_board, depth - 1, -a - 1, -a, ply=1, allow_null=True)
+                            if a < sc < beta:
                                 sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
-                            else:
-                                sc = -self._negamax(work_board, depth - 1, -a - 1, -a, ply=1, allow_null=True)
-                                if a < sc < beta:
-                                    sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
-                        finally:
-                            work_board.pop()
+                    finally:
+                        work_board.pop()
 
-                        total_sc = sc
-                        if abs(sc) < _MATE_SCORE - 1000:
-                            total_sc = sc + int(round(prob_map.get(mv.uci(), 0.0) * prior_weight))
-
-                        scored_root.append((total_sc, sc, mv))
-                        if total_sc > cur_best_score:
-                            cur_best_score = total_sc
-                            cur_best_move = mv
-                        if sc > a:
-                            a = sc
-
-                    if (cur_best_score <= alpha or cur_best_score >= beta) and attempt == 0:
-                        alpha = -_MATE_SCORE - 100
-                        beta = _MATE_SCORE + 100
-                        continue
-                    break
+                    total_sc = sc
+                    if policy_weight_cp > 0 and abs(sc) < _MATE_SCORE - 1000:
+                        total_sc = sc + int(round(prob_map.get(mv.uci(), 0.0) * policy_weight_cp))
+                    scored_root.append((total_sc, sc, mv))
+                    if total_sc > cur_best_score:
+                        cur_best_score = total_sc
+                        cur_best_move = mv
+                    if sc > a:
+                        a = sc
 
                 best_move = cur_best_move
                 prev_score = cur_best_score
                 scored_root.sort(key=lambda item: item[0], reverse=True)
                 root_moves = [mv for _, _, mv in scored_root]
-
                 if abs(prev_score) >= _MATE_SCORE - 100:
                     break
             except _SearchTimeout:
@@ -614,50 +705,20 @@ def _select_beginner_move(board: chess.Board, engine, top_k: int, temperature: f
     return random.choices(moves, weights=weights, k=1)[0]
 
 
-def _select_amateur_move(board: chess.Board, engine, top_k: int, temperature: float):
-    legal_moves = list(board.legal_moves)
-    if not legal_moves:
-        return None
-
-    llm_candidates = engine.get_top_legal_moves(board, top_k=max(top_k, 8), temperature=temperature)
-    prob_map = {uci: prob for uci, _, prob in llm_candidates}
-    piece_vals = Config.PIECE_VALUES
-    us, them = board.turn, not board.turn
-
-    scored = []
-    for move in legal_moves:
-        llm_prob = prob_map.get(move.uci(), 0.0)
-        score = llm_prob * 10.0
-
-        victim = board.piece_at(move.to_square)
-        attacker = board.piece_at(move.from_square)
-        if victim is not None or (victim is None and board.is_en_passant(move)):
-            v_val = piece_vals[chess.PAWN] if victim is None else piece_vals.get(victim.piece_type, 1.0)
-            a_val = piece_vals.get(attacker.piece_type, 1.0) if attacker else 1.0
-            score += (v_val - a_val * 0.75) * 2.2 if board.is_attacked_by(them, move.to_square) else v_val * 2.8
-        if move.promotion == chess.QUEEN:
-            score += 18.0
-
-        board.push(move)
-        if board.is_checkmate():
-            board.pop()
-            return move
-        if attacker and attacker.piece_type != chess.KING and board.is_attacked_by(them, move.to_square):
-            p_val = piece_vals.get(attacker.piece_type, 1.0)
-            score -= p_val * (2.6 if not board.is_attacked_by(us, move.to_square) else 0.8)
-        board.pop()
-        scored.append((score, move))
-
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return scored[0][1]
+def _select_greedy_llm_move(board: chess.Board, engine, temperature: float = 0.15):
+    candidates = engine.get_top_legal_moves(board, top_k=1, temperature=temperature)
+    if not candidates:
+        return next(iter(board.legal_moves), None)
+    return chess.Move.from_uci(candidates[0][0])
 
 
-# Hàm điều phối chọn nước đi theo cấp độ khó ('beginner' | 'amateur' | 'club' | 'max')
+# Hàm điều phối chọn nước đi theo cấp độ khó ('beginner' | 'amateur' | 'club' | 'max' | 'pure_llm' | 'pure_search')
 def select_tactical_move(
     board: chess.Board,
     engine,
     difficulty: str = "max",
     time_budget: float = None,
+    policy_weight_cp: int = None,
 ):
     profile = DIFFICULTY_PROFILES.get(difficulty, DIFFICULTY_PROFILES["max"])
     mode = profile["search_mode"]
@@ -666,14 +727,34 @@ def select_tactical_move(
 
     if mode == "none":
         return _select_beginner_move(board, engine, top_k=top_k, temperature=temp)
-    if mode == "1ply":
-        return _select_amateur_move(board, engine, top_k=top_k, temperature=temp)
-
-    eff_temp = 0.50 if (len(board.move_stack) < 8 and difficulty == "max") else temp
-    llm_candidates = engine.get_top_legal_moves(board, top_k=top_k, temperature=eff_temp)
-    prob_map = {uci: prob for uci, _, prob in llm_candidates}
+    if mode == "greedy_llm":
+        return _select_greedy_llm_move(board, engine, temperature=temp)
 
     budget = time_budget if time_budget is not None else profile["time_budget"]
-    max_depth = profile.get("max_depth", 5)
-    searcher = _HybridSearcher(time_budget=budget, max_depth=max_depth)
-    return searcher.search(board, prob_map)
+    max_depth = profile.get("max_depth", 10)
+    eff_policy_weight = (
+        policy_weight_cp if policy_weight_cp is not None else profile.get("policy_weight_cp", 25)
+    )
+
+    if mode == "cpp_only":
+        prob_map = {}
+        eff_policy_weight = 0
+    else:
+        eff_temp = 0.45 if (len(board.move_stack) < 8 and difficulty == "max") else temp
+        llm_candidates = engine.get_top_legal_moves(board, top_k=top_k, temperature=eff_temp)
+        prob_map = {uci: prob for uci, _, prob in llm_candidates}
+
+    if _CPP_BRIDGE.available:
+        mv = _CPP_BRIDGE.search(
+            board=board,
+            prob_map=prob_map,
+            max_depth=max_depth,
+            time_ms=int(round(budget * 1000)),
+            policy_weight_cp=eff_policy_weight,
+        )
+        if mv is not None:
+            return mv
+
+    # Fallback tự động sang Python v2 nếu chưa biên dịch search_core.dll/.so
+    searcher = _HybridSearcher(time_budget=budget, max_depth=min(max_depth, 6))
+    return searcher.search(board, prob_map, policy_weight_cp=eff_policy_weight)
