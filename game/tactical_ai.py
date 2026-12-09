@@ -1,10 +1,12 @@
+import time
 import random
 import chess
+import chess.polyglot
 
 from config import Config
 
 
-# Cấu hình 4 cấp độ khó chuẩn cho người chơi (khớp lộ trình Giai đoạn 2)
+# Cấu hình 4 cấp độ khó chuẩn cho người chơi
 DIFFICULTY_PROFILES = {
     "beginner": {
         "label": "Người mới",
@@ -12,6 +14,7 @@ DIFFICULTY_PROFILES = {
         "temperature": 1.15,
         "top_k": 8,
         "search_mode": "none",
+        "time_budget": 0.05,
     },
     "amateur": {
         "label": "Nghiệp dư",
@@ -19,110 +22,203 @@ DIFFICULTY_PROFILES = {
         "temperature": 0.65,
         "top_k": 5,
         "search_mode": "1ply",
+        "time_budget": 0.08,
     },
     "club": {
         "label": "Câu lạc bộ",
-        "elo_estimate": "1600 - 1750",
+        "elo_estimate": "1550 - 1700",
         "temperature": 0.30,
-        "top_k": 6,
-        "search_mode": "2ply",
+        "top_k": 8,
+        "search_mode": "id_alphabeta",
+        "max_depth": 3,
+        "time_budget": 0.15,
     },
     "max": {
         "label": "Tối đa",
-        "elo_estimate": "1800 - 2000",
-        "temperature": 0.15,
-        "top_k": 8,
-        "search_mode": "alphabeta_3ply",
+        "elo_estimate": "1650 - 1900+",
+        "temperature": 0.18,
+        "top_k": 12,
+        "search_mode": "id_alphabeta",
+        "max_depth": 6,
+        "time_budget": 0.45,
     },
 }
 
 
-# Bảng điểm vị trí quân (Piece-Square Tables, tính theo đơn vị centipawn, góc nhìn quân Trắng a1..h8)
-_PST_PAWN = [
-     0,  0,  0,  0,  0,  0,  0,  0,
-     5, 10, 10,-20,-20, 10, 10,  5,
-     5, -5,-10,  0,  0,-10, -5,  5,
-     0,  0,  0, 22, 22,  0,  0,  0,
-     5,  5, 10, 27, 27, 10,  5,  5,
-    10, 10, 20, 32, 32, 20, 10, 10,
-    50, 50, 50, 55, 55, 50, 50, 50,
-     0,  0,  0,  0,  0,  0,  0,  0,
+# Bảng điểm vị trí Tapered Midgame / Endgame (góc nhìn Trắng a1..h8, đơn vị centipawn)
+_MG_PAWN = [
+      0,   0,   0,   0,   0,   0,   0,   0,
+    -35,  -1, -20, -23, -15,  24,  38, -22,
+    -26,  -4,  -4, -10,   3,   3,  33, -12,
+    -27,  -2,  -5,  12,  17,   6,  10, -25,
+    -14,  13,   6,  21,  23,  12,  17, -23,
+     -6,   7,  26,  31,  65,  56,  25, -20,
+     98, 134,  61,  95,  68, 126,  34, -11,
+      0,   0,   0,   0,   0,   0,   0,   0,
 ]
 
-_PST_KNIGHT = [
-   -50,-40,-30,-30,-30,-30,-40,-50,
-   -40,-20,  0,  5,  5,  0,-20,-40,
-   -30,  5, 12, 15, 15, 12,  5,-30,
-   -30,  5, 15, 22, 22, 15,  5,-30,
-   -30,  5, 15, 22, 22, 15,  5,-30,
-   -30,  5, 12, 15, 15, 12,  5,-30,
-   -40,-20,  0,  5,  5,  0,-20,-40,
-   -50,-40,-30,-30,-30,-30,-40,-50,
+_EG_PAWN = [
+      0,   0,   0,   0,   0,   0,   0,   0,
+     13,   8,   8,  10,  13,   0,   2,  -7,
+      4,   7,  -6,   1,   0,  -5,  -1,  -8,
+     13,   9,  -3,  -7,  -7,  -8,   3,  -1,
+     32,  24,  13,   5,  -2,   4,  17,  17,
+     94, 100,  85,  67,  56,  53,  82,  84,
+    178, 173, 158, 134, 147, 132, 165, 187,
+      0,   0,   0,   0,   0,   0,   0,   0,
 ]
 
-_PST_BISHOP = [
-   -20,-10,-10,-10,-10,-10,-10,-20,
-   -10,  5,  0,  0,  0,  0,  5,-10,
-   -10, 10, 10, 10, 10, 10, 10,-10,
-   -10,  0, 12, 14, 14, 12,  0,-10,
-   -10,  5, 12, 14, 14, 12,  5,-10,
-   -10,  0, 10, 10, 10, 10,  0,-10,
-   -10,  5,  0,  0,  0,  0,  5,-10,
-   -20,-10,-10,-10,-10,-10,-10,-20,
+_MG_KNIGHT = [
+   -105, -21, -58, -33, -17, -28, -19, -23,
+    -29, -53, -12,  -3,  -1,  18, -14, -19,
+    -23,  -9,  12,  10,  19,  17,  25, -16,
+    -13,   4,  16,  13,  28,  19,  21,  -8,
+     -9,  17,  19,  53,  37,  69,  18,  22,
+    -47,  60,  37,  65,  84, 129,  73,  44,
+    -73, -41,  72,  36,  23,  62,   7, -17,
+   -167, -89, -34, -49,  61, -97, -15,-107,
 ]
 
-_PST_ROOK = [
-     0,  0,  5, 10, 10,  5,  0,  0,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-     5, 12, 12, 12, 12, 12, 12,  5,
-     0,  0,  0,  5,  5,  0,  0,  0,
+_EG_KNIGHT = [
+    -29, -51, -23, -15, -22, -18, -50, -64,
+    -42, -20, -10,  -5,  -2, -20, -23, -44,
+    -23,  -3,  -1,  15,  10,  -3, -20, -22,
+    -18,  -6,  16,  25,  16,  17,   4, -18,
+    -17,   3,  22,  22,  22,  11,   8, -18,
+    -24, -20,  10,   9,  -1,  -9, -19, -41,
+    -25,  -8, -25,  -2,  -9, -25, -24, -52,
+    -58, -38, -13, -28, -31, -27, -63, -99,
 ]
 
-_PST_QUEEN = [
-   -20,-10,-10, -5, -5,-10,-10,-20,
-   -10,  0,  5,  0,  0,  0,  0,-10,
-   -10,  5,  5,  5,  5,  5,  0,-10,
-    -5,  0,  5,  8,  8,  5,  0, -5,
-     0,  0,  5,  8,  8,  5,  0, -5,
-   -10,  0,  5,  5,  5,  5,  0,-10,
-   -10,  0,  0,  0,  0,  0,  0,-10,
-   -20,-10,-10, -5, -5,-10,-10,-20,
+_MG_BISHOP = [
+    -33,  -3, -14, -21, -13, -12, -39, -21,
+      4,  15,  16,   0,   7,  21,  33,   1,
+      0,  15,  15,  15,  14,  27,  18,  10,
+     -6,  13,  13,  26,  34,  12,  10,   4,
+     -4,   5,  19,  50,  37,  37,   7,  -2,
+    -16,  37,  43,  40,  35,  50,  37,  -2,
+    -26,  16, -18, -13,  30,  59,  18, -47,
+    -29,   4, -82, -37, -25, -42,   7,  -8,
 ]
 
-_PST_KING_MID = [
-    20, 30, 10,  0,  0, 10, 30, 20,
-    20, 20,  0,  0,  0,  0, 20, 20,
-   -10,-20,-20,-20,-20,-20,-20,-10,
-   -20,-30,-30,-40,-40,-30,-30,-20,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-   -30,-40,-40,-50,-50,-40,-40,-30,
+_EG_BISHOP = [
+    -23,  -9, -23,  -5,  -9, -16,  -5, -17,
+    -14, -18,  -7,  -1,   4,  -9, -15, -27,
+    -12,  -3,   8,  10,  13,   3,  -7, -15,
+     -6,   3,  13,  19,   7,  10,  -3,  -9,
+     -3,   9,  12,   9,  14,  10,   3,   2,
+      2,  -8,   0,  -1,  -2,   6,   0,   4,
+     -8,  -4,   7, -12,  -3, -13,  -4, -14,
+    -14, -21, -11,  -8,  -7,  -9, -17, -24,
 ]
 
-_PST_MAP = {
-    chess.PAWN: _PST_PAWN,
-    chess.KNIGHT: _PST_KNIGHT,
-    chess.BISHOP: _PST_BISHOP,
-    chess.ROOK: _PST_ROOK,
-    chess.QUEEN: _PST_QUEEN,
-    chess.KING: _PST_KING_MID,
+_MG_ROOK = [
+    -19, -13,   1,  17,  16,   7, -37, -26,
+    -44, -16, -20,  -9,  -1,  11,  -6, -71,
+    -45, -25, -16, -17,   3,   0,  -5, -33,
+    -36, -26, -12,  -1,   9,  -7,   6, -23,
+    -24, -11,   7,  26,  24,  35,  -8, -20,
+     -5,  19,  26,  36,  17,  45,  61,  16,
+     27,  32,  58,  62,  80,  67,  26,  44,
+     32,  42,  32,  51,  63,   9,  31,  43,
+]
+
+_EG_ROOK = [
+     -9,   2,   3,  -1,  -5, -13,   4, -20,
+     -6,  -6,   0,   2,  -9,  -9, -11,  -3,
+     -4,   0,  -5,  -1,  -7, -12,  -8, -16,
+      3,   5,   8,   4,  -5,  -6,  -8, -11,
+      4,   3,  13,   1,   2,   1,  -1,   2,
+      7,   7,   7,   5,   4,  -3,  -5,  -3,
+     11,  13,  13,  11,  -3,   3,   8,   3,
+     13,  10,  18,  15,  12,  12,   8,   5,
+]
+
+_MG_QUEEN = [
+     -1, -18,  -9,  10, -15, -25, -31, -50,
+    -35,  -8,  11,   2,   8,  15,  -3,   1,
+    -14,   2, -11,  -2,  -5,   2,  14,   5,
+     -9, -26,  -9, -10,  -2,  -4,   3,  -3,
+    -27, -27, -16, -16,  -1,  17,  -2,   1,
+    -13, -17,   7,   8,  29,  56,  47,  57,
+    -24, -39,  -5,   1, -16,  57,  28,  54,
+    -28,   0,  29,  12,  59,  44,  43,  45,
+]
+
+_EG_QUEEN = [
+    -33, -28, -22, -43,  -5, -32, -20, -41,
+    -22, -23, -30, -16, -16, -23, -36, -32,
+    -16, -27,  15,   6,   9,  17,  10,   5,
+    -18,  28,  19,  47,  31,  34,  39,  23,
+      3,  22,  24,  45,  57,  40,  57,  36,
+    -20,   6,   9,  49,  47,  35,  19,   9,
+    -17,  20,  32,  41,  58,  25,  30,   0,
+     -9,  22,  22,  27,  27,  19,  10,  20,
+]
+
+_MG_KING = [
+    -15,  36,  12, -54,   8, -28,  24,  14,
+      1,   7,  -8, -64, -43, -16,   9,   8,
+    -14, -14, -22, -46, -44, -30, -15, -27,
+    -49,  -1, -27, -39, -46, -44, -33, -51,
+    -17, -20, -12, -27, -30, -25, -14, -36,
+     -9,  24,   2, -16, -20,   6,  22, -22,
+     29,  -1, -20,  -7,  -8,  -4, -38, -29,
+    -65,  23,  16, -15, -56, -34,   2,  13,
+]
+
+_EG_KING = [
+    -53, -34, -21, -11, -28, -14, -24, -43,
+    -27, -11,   4,  13,  14,   4,  -5, -17,
+    -19,  -3,  11,  21,  23,  16,   7,  -9,
+    -18,  -4,  21,  24,  27,  23,   9, -11,
+     -8,  22,  24,  27,  26,  33,  26,   3,
+     10,  17,  23,  15,  20,  45,  44,  13,
+    -12,  17,  14,  17,  17,  38,  23,  11,
+    -74, -35, -18, -18, -11,  15,   4, -17,
+]
+
+_MG_VAL = {chess.PAWN: 82, chess.KNIGHT: 337, chess.BISHOP: 365, chess.ROOK: 477, chess.QUEEN: 1025, chess.KING: 0}
+_EG_VAL = {chess.PAWN: 94, chess.KNIGHT: 281, chess.BISHOP: 297, chess.ROOK: 512, chess.QUEEN: 936, chess.KING: 0}
+_PHASE_INC = {chess.PAWN: 0, chess.KNIGHT: 1, chess.BISHOP: 1, chess.ROOK: 2, chess.QUEEN: 4, chess.KING: 0}
+_MAT_SIMPLE = {chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330, chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 0}
+
+_MG_RAW = {
+    chess.PAWN: _MG_PAWN, chess.KNIGHT: _MG_KNIGHT, chess.BISHOP: _MG_BISHOP,
+    chess.ROOK: _MG_ROOK, chess.QUEEN: _MG_QUEEN, chess.KING: _MG_KING,
+}
+_EG_RAW = {
+    chess.PAWN: _EG_PAWN, chess.KNIGHT: _EG_KNIGHT, chess.BISHOP: _EG_BISHOP,
+    chess.ROOK: _EG_ROOK, chess.QUEEN: _EG_QUEEN, chess.KING: _EG_KING,
 }
 
-_MAT_CP = {
-    chess.PAWN: 100,
-    chess.KNIGHT: 320,
-    chess.BISHOP: 330,
-    chess.ROOK: 500,
-    chess.QUEEN: 900,
-    chess.KING: 0,
-}
+_MG_TABLE_W = {pt: [_MG_VAL[pt] + _MG_RAW[pt][sq] for sq in range(64)] for pt in _MG_RAW}
+_MG_TABLE_B = {pt: [_MG_VAL[pt] + _MG_RAW[pt][chess.square_mirror(sq)] for sq in range(64)] for pt in _MG_RAW}
+_EG_TABLE_W = {pt: [_EG_VAL[pt] + _EG_RAW[pt][sq] for sq in range(64)] for pt in _EG_RAW}
+_EG_TABLE_B = {pt: [_EG_VAL[pt] + _EG_RAW[pt][chess.square_mirror(sq)] for sq in range(64)] for pt in _EG_RAW}
 
+_FILE_MASKS = [chess.BB_FILES[f] for f in range(8)]
+_PASSED_MASK_W = [0] * 64
+_PASSED_MASK_B = [0] * 64
+for _sq in range(64):
+    _f, _r = chess.square_file(_sq), chess.square_rank(_sq)
+    _adj_files = _FILE_MASKS[_f]
+    if _f > 0:
+        _adj_files |= _FILE_MASKS[_f - 1]
+    if _f < 7:
+        _adj_files |= _FILE_MASKS[_f + 1]
+    _ahead_w = 0
+    for _rr in range(_r + 1, 8):
+        _ahead_w |= chess.BB_RANKS[_rr]
+    _ahead_b = 0
+    for _rr in range(0, _r):
+        _ahead_b |= chess.BB_RANKS[_rr]
+    _PASSED_MASK_W[_sq] = _adj_files & _ahead_w
+    _PASSED_MASK_B[_sq] = _adj_files & _ahead_b
+
+_PASSED_BONUS_EG = [0, 10, 18, 32, 55, 95, 155, 0]
 _MATE_SCORE = 100000
+_TT_EXACT, _TT_LOWER, _TT_UPPER = 0, 1, 2
 
 
 def chebyshev_dist(sq1: int, sq2: int) -> int:
@@ -137,135 +233,378 @@ def center_manhattan_dist(sq: int) -> int:
     return max(3 - f, f - 4, 0) + max(3 - r, r - 4, 0)
 
 
-# Hàm lượng giá tĩnh (Material + PST + ép Vua tàn cuộc), trả điểm theo góc nhìn bên đang đến lượt đi
+# Hàm lượng giá tĩnh Tapered (PeSTO MG/EG + Cặp Tượng + Tốt thông + Xe cột mở + Ép Vua tàn cuộc)
 def evaluate_board_cp(board: chess.Board) -> int:
-    if board.is_checkmate():
-        return -_MATE_SCORE
-    if (
-        board.is_stalemate()
-        or board.is_insufficient_material()
-        or board.can_claim_fifty_moves()
-        or board.is_repetition(2)
+    mg_w = mg_b = eg_w = eg_b = 0
+    phase = 0
+
+    w_occ = board.occupied_co[chess.WHITE]
+    b_occ = board.occupied_co[chess.BLACK]
+    w_pawns_bb = board.pawns & w_occ
+    b_pawns_bb = board.pawns & b_occ
+
+    for pt, bb_all in (
+        (chess.PAWN, board.pawns),
+        (chess.KNIGHT, board.knights),
+        (chess.BISHOP, board.bishops),
+        (chess.ROOK, board.rooks),
+        (chess.QUEEN, board.queens),
+        (chess.KING, board.kings),
     ):
-        return 0
+        inc = _PHASE_INC[pt]
+        mg_tw, eg_tw = _MG_TABLE_W[pt], _EG_TABLE_W[pt]
+        mg_tb, eg_tb = _MG_TABLE_B[pt], _EG_TABLE_B[pt]
 
-    white_score = 0
-    black_score = 0
-    white_mat = 0
-    black_mat = 0
+        bb_w = bb_all & w_occ
+        while bb_w:
+            lsb = bb_w & -bb_w
+            sq = lsb.bit_length() - 1
+            mg_w += mg_tw[sq]
+            eg_w += eg_tw[sq]
+            phase += inc
+            bb_w ^= lsb
 
-    for pt, base_val in _MAT_CP.items():
-        pst = _PST_MAP[pt]
-        for sq in board.pieces(pt, chess.WHITE):
-            white_mat += base_val
-            white_score += base_val + pst[sq]
-        for sq in board.pieces(pt, chess.BLACK):
-            black_mat += base_val
-            black_score += base_val + pst[chess.square_mirror(sq)]
+        bb_b = bb_all & b_occ
+        while bb_b:
+            lsb = bb_b & -bb_b
+            sq = lsb.bit_length() - 1
+            mg_b += mg_tb[sq]
+            eg_b += eg_tb[sq]
+            phase += inc
+            bb_b ^= lsb
 
-    # Ép Vua tàn cuộc khi chênh lệch vật chất rõ rệt (>= 300 cp)
-    if abs(white_mat - black_mat) >= 300:
+    if (board.bishops & w_occ).bit_count() >= 2:
+        mg_w += 30
+        eg_w += 40
+    if (board.bishops & b_occ).bit_count() >= 2:
+        mg_b += 30
+        eg_b += 40
+
+    bb = w_pawns_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        if not (_PASSED_MASK_W[sq] & b_pawns_bb):
+            r = sq >> 3
+            mg_w += _PASSED_BONUS_EG[r] >> 1
+            eg_w += _PASSED_BONUS_EG[r]
+        bb ^= lsb
+
+    bb = b_pawns_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        if not (_PASSED_MASK_B[sq] & w_pawns_bb):
+            r = 7 - (sq >> 3)
+            mg_b += _PASSED_BONUS_EG[r] >> 1
+            eg_b += _PASSED_BONUS_EG[r]
+        bb ^= lsb
+
+    bb = board.rooks & w_occ
+    while bb:
+        lsb = bb & -bb
+        f_mask = _FILE_MASKS[(lsb.bit_length() - 1) & 7]
+        if not (w_pawns_bb & f_mask):
+            bonus = 22 if not (b_pawns_bb & f_mask) else 10
+            mg_w += bonus
+            eg_w += bonus >> 1
+        bb ^= lsb
+
+    bb = board.rooks & b_occ
+    while bb:
+        lsb = bb & -bb
+        f_mask = _FILE_MASKS[(lsb.bit_length() - 1) & 7]
+        if not (b_pawns_bb & f_mask):
+            bonus = 22 if not (w_pawns_bb & f_mask) else 10
+            mg_b += bonus
+            eg_b += bonus >> 1
+        bb ^= lsb
+
+    mg_phase = 24 if phase > 24 else phase
+    eg_phase = 24 - mg_phase
+    score = ((mg_w - mg_b) * mg_phase + (eg_w - eg_b) * eg_phase) // 24
+
+    if eg_phase >= 14 and abs(score) >= 350:
         wk = board.king(chess.WHITE)
         bk = board.king(chess.BLACK)
         if wk is not None and bk is not None:
-            if white_mat > black_mat:
-                white_score += center_manhattan_dist(bk) * 14 + (8 - chebyshev_dist(wk, bk)) * 8
+            if score > 0:
+                score += center_manhattan_dist(bk) * 14 + (8 - chebyshev_dist(wk, bk)) * 8
             else:
-                black_score += center_manhattan_dist(wk) * 14 + (8 - chebyshev_dist(wk, bk)) * 8
+                score -= center_manhattan_dist(wk) * 14 + (8 - chebyshev_dist(wk, bk)) * 8
 
-    diff = white_score - black_score
-    return diff if board.turn == chess.WHITE else -diff
-
-
-# Sắp xếp thứ tự nước đi ưu tiên MVV-LVA, phong cấp và chiếu để Alpha-Beta cắt tỉa tối đa
-def _move_order_key(board: chess.Board, move: chess.Move) -> int:
-    score = 0
-    if move.promotion == chess.QUEEN:
-        score += 9000
-    if board.is_capture(move):
-        victim = board.piece_at(move.to_square)
-        attacker = board.piece_at(move.from_square)
-        v_val = _MAT_CP.get(victim.piece_type, 100) if victim else 100
-        a_val = _MAT_CP.get(attacker.piece_type, 100) if attacker else 100
-        score += 10 * v_val - a_val
-    if board.gives_check(move):
-        score += 400
-    return score
+    return score if board.turn == chess.WHITE else -score
 
 
-# Quiescence search nông (chỉ xét các nước ăn quân lợi thế ở nút lá để tránh hiệu ứng đường chân trời)
-def _quiesce(board: chess.Board, alpha: int, beta: int, q_depth: int = 2) -> int:
-    stand_pat = evaluate_board_cp(board)
-    if stand_pat >= beta:
-        return beta
-    if stand_pat > alpha:
-        alpha = stand_pat
-    if q_depth <= 0 or board.is_game_over():
+class _SearchTimeout(Exception):
+    pass
+
+
+# Bộ tìm kiếm lai Iterative Deepening Alpha-Beta + TT + Null Move + LMR + Policy Prior (an toàn 100% khi timeout)
+class _HybridSearcher:
+    def __init__(self, time_budget: float = 0.45, max_depth: int = 6):
+        self.time_budget = time_budget
+        self.max_depth = max_depth
+        self.tt = {}
+        self.killers = [[None, None] for _ in range(32)]
+        self.history = {}
+        self.nodes = 0
+        self.deadline = 0.0
+
+    def _check_time(self):
+        self.nodes += 1
+        if (self.nodes & 255) == 0 and time.perf_counter() >= self.deadline:
+            raise _SearchTimeout()
+
+    def _order_moves(self, board: chess.Board, moves: list, ply: int, tt_move=None) -> list:
+        k1, k2 = self.killers[ply] if ply < 32 else (None, None)
+        scored = []
+        for mv in moves:
+            if mv == tt_move:
+                sc = 1_000_000
+            elif mv.promotion == chess.QUEEN:
+                sc = 900_000
+            elif board.is_capture(mv):
+                victim = board.piece_at(mv.to_square)
+                attacker = board.piece_at(mv.from_square)
+                v_val = _MAT_SIMPLE.get(victim.piece_type, 100) if victim else 100
+                a_val = _MAT_SIMPLE.get(attacker.piece_type, 100) if attacker else 100
+                sc = 100_000 + 10 * v_val - a_val
+            elif mv == k1:
+                sc = 60_000
+            elif mv == k2:
+                sc = 50_000
+            else:
+                sc = self.history.get((board.turn, mv.from_square, mv.to_square), 0)
+            scored.append((sc, mv))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [mv for _, mv in scored]
+
+    def _quiesce(self, board: chess.Board, alpha: int, beta: int, q_depth: int) -> int:
+        self._check_time()
+        stand_pat = evaluate_board_cp(board)
+        if stand_pat >= beta:
+            return beta
+        if stand_pat > alpha:
+            alpha = stand_pat
+        if q_depth <= 0 or stand_pat + 950 < alpha:
+            return alpha
+
+        captures = [
+            m for m in board.legal_moves if board.is_capture(m) or m.promotion == chess.QUEEN
+        ]
+        if not captures:
+            return alpha
+
+        captures = self._order_moves(board, captures, ply=31)
+        for mv in captures:
+            board.push(mv)
+            try:
+                score = -self._quiesce(board, -beta, -alpha, q_depth - 1)
+            finally:
+                board.pop()
+            if score >= beta:
+                return beta
+            if score > alpha:
+                alpha = score
         return alpha
 
-    tactical_moves = [
-        m for m in board.legal_moves if board.is_capture(m) or m.promotion == chess.QUEEN
-    ]
-    tactical_moves.sort(key=lambda m: _move_order_key(board, m), reverse=True)
+    def _negamax(
+        self,
+        board: chess.Board,
+        depth: int,
+        alpha: int,
+        beta: int,
+        ply: int,
+        allow_null: bool = True,
+    ) -> int:
+        self._check_time()
 
-    for move in tactical_moves[:8]:
-        board.push(move)
-        score = -_quiesce(board, -beta, -alpha, q_depth - 1)
-        board.pop()
-        if score >= beta:
-            return beta
-        if score > alpha:
-            alpha = score
-    return alpha
+        if ply > 0:
+            if board.is_repetition(2) or board.is_insufficient_material() or board.can_claim_fifty_moves():
+                return 0
+
+        in_check = board.is_check()
+        if in_check and ply < 14:
+            depth += 1
+
+        if depth <= 0:
+            return self._quiesce(board, alpha, beta, q_depth=4)
+
+        alpha_orig = alpha
+        z_hash = chess.polyglot.zobrist_hash(board)
+        tt_entry = self.tt.get(z_hash)
+        tt_move = None
+        if tt_entry is not None:
+            tt_depth, tt_flag, tt_score, tt_move = tt_entry
+            if tt_depth >= depth and ply > 0:
+                if tt_flag == _TT_EXACT:
+                    return tt_score
+                elif tt_flag == _TT_LOWER and tt_score > alpha:
+                    alpha = tt_score
+                elif tt_flag == _TT_UPPER and tt_score < beta:
+                    beta = tt_score
+                if alpha >= beta:
+                    return tt_score
+
+        if allow_null and depth >= 3 and not in_check and ply > 0:
+            us_occ = board.occupied_co[board.turn]
+            has_non_pawn = bool(us_occ & (board.knights | board.bishops | board.rooks | board.queens))
+            if has_non_pawn:
+                board.push(chess.Move.null())
+                try:
+                    null_score = -self._negamax(
+                        board, depth - 3, -beta, -beta + 1, ply + 1, allow_null=False
+                    )
+                finally:
+                    board.pop()
+                if null_score >= beta:
+                    return beta
+
+        legal_moves = list(board.legal_moves)
+        if not legal_moves:
+            return (-_MATE_SCORE + ply) if in_check else 0
+
+        ordered = self._order_moves(board, legal_moves, ply, tt_move=tt_move)
+        best_score = -_MATE_SCORE - 100
+        best_move = ordered[0]
+
+        for idx, mv in enumerate(ordered):
+            is_capture = board.is_capture(mv)
+            is_quiet = (not is_capture) and (mv.promotion is None)
+            board.push(mv)
+            try:
+                if idx == 0:
+                    score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1, allow_null=True)
+                else:
+                    reduction = 1 if (depth >= 3 and idx >= 4 and is_quiet and not in_check and not board.is_check()) else 0
+                    score = -self._negamax(
+                        board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, allow_null=True
+                    )
+                    if score > alpha and reduction > 0:
+                        score = -self._negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1, allow_null=True)
+                    if alpha < score < beta:
+                        score = -self._negamax(board, depth - 1, -beta, -alpha, ply + 1, allow_null=True)
+            finally:
+                board.pop()
+
+            if score > best_score:
+                best_score = score
+                best_move = mv
+            if score > alpha:
+                alpha = score
+            if alpha >= beta:
+                if is_quiet and ply < 32:
+                    if self.killers[ply][0] != mv:
+                        self.killers[ply][1] = self.killers[ply][0]
+                        self.killers[ply][0] = mv
+                    h_key = (board.turn, mv.from_square, mv.to_square)
+                    self.history[h_key] = self.history.get(h_key, 0) + depth * depth
+                break
+
+        if len(self.tt) < 120_000:
+            if best_score <= alpha_orig:
+                flag = _TT_UPPER
+            elif best_score >= beta:
+                flag = _TT_LOWER
+            else:
+                flag = _TT_EXACT
+            self.tt[z_hash] = (depth, flag, best_score, best_move)
+
+        return best_score
+
+    # Iterative Deepening trên bản sao bàn cờ (tuyệt đối không làm biến đổi board gốc khi timeout)
+    def search(self, board: chess.Board, prob_map: dict):
+        work_board = board.copy(stack=True)
+        legal_moves = list(work_board.legal_moves)
+        if not legal_moves:
+            return None
+        if len(legal_moves) == 1:
+            return legal_moves[0]
+
+        for mv in legal_moves:
+            work_board.push(mv)
+            is_mate = work_board.is_checkmate()
+            work_board.pop()
+            if is_mate:
+                return mv
+
+        self.deadline = time.perf_counter() + self.time_budget
+        self.nodes = 0
+        ply_count = len(work_board.move_stack)
+        prior_weight = 42.0 if ply_count < 12 else 28.0
+
+        root_moves = sorted(
+            legal_moves,
+            key=lambda m: (
+                prob_map.get(m.uci(), 0.0) * 500.0
+                + (200.0 if work_board.is_capture(m) or m.promotion == chess.QUEEN else 0.0)
+            ),
+            reverse=True,
+        )
+
+        best_move = root_moves[0]
+        prev_score = 0
+
+        for depth in range(1, self.max_depth + 1):
+            try:
+                cur_best_move = root_moves[0]
+                cur_best_score = -_MATE_SCORE - 100
+                scored_root = []
+
+                if depth >= 3 and abs(prev_score) < _MATE_SCORE - 500:
+                    alpha = prev_score - 60
+                    beta = prev_score + 60
+                else:
+                    alpha = -_MATE_SCORE - 100
+                    beta = _MATE_SCORE + 100
+
+                for attempt in range(2):
+                    cur_best_score = -_MATE_SCORE - 100
+                    scored_root = []
+                    a = alpha
+                    for idx, mv in enumerate(root_moves):
+                        work_board.push(mv)
+                        try:
+                            if idx == 0:
+                                sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
+                            else:
+                                sc = -self._negamax(work_board, depth - 1, -a - 1, -a, ply=1, allow_null=True)
+                                if a < sc < beta:
+                                    sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
+                        finally:
+                            work_board.pop()
+
+                        total_sc = sc
+                        if abs(sc) < _MATE_SCORE - 1000:
+                            total_sc = sc + int(round(prob_map.get(mv.uci(), 0.0) * prior_weight))
+
+                        scored_root.append((total_sc, sc, mv))
+                        if total_sc > cur_best_score:
+                            cur_best_score = total_sc
+                            cur_best_move = mv
+                        if sc > a:
+                            a = sc
+
+                    if (cur_best_score <= alpha or cur_best_score >= beta) and attempt == 0:
+                        alpha = -_MATE_SCORE - 100
+                        beta = _MATE_SCORE + 100
+                        continue
+                    break
+
+                best_move = cur_best_move
+                prev_score = cur_best_score
+                scored_root.sort(key=lambda item: item[0], reverse=True)
+                root_moves = [mv for _, _, mv in scored_root]
+
+                if abs(prev_score) >= _MATE_SCORE - 100:
+                    break
+            except _SearchTimeout:
+                break
+
+        return best_move
 
 
-# Tìm kiếm Negamax + cắt tỉa Alpha-Beta có chọn lọc nhánh (tối đa top_branch nước tại nút trong)
-def _alphabeta(
-    board: chess.Board, depth: int, alpha: int, beta: int, max_branch: int = 12
-) -> int:
-    if board.is_checkmate():
-        return -_MATE_SCORE - depth
-    if (
-        board.is_stalemate()
-        or board.is_insufficient_material()
-        or board.can_claim_fifty_moves()
-        or board.is_repetition(2)
-    ):
-        return 0
-    if depth <= 0:
-        return _quiesce(board, alpha, beta, q_depth=2)
-
-    moves = list(board.legal_moves)
-    moves.sort(key=lambda m: _move_order_key(board, m), reverse=True)
-
-    # Giữ toàn bộ nước ăn quân/chiếu/phong cấp + top nước yên tĩnh đến ngưỡng max_branch
-    selected = []
-    quiet_count = 0
-    for m in moves:
-        is_tactical = board.is_capture(m) or m.promotion is not None or board.gives_check(m)
-        if is_tactical:
-            selected.append(m)
-        elif quiet_count < max_branch:
-            selected.append(m)
-            quiet_count += 1
-        if len(selected) >= max_branch + 6:
-            break
-
-    best = -_MATE_SCORE - 100
-    for move in selected:
-        board.push(move)
-        score = -_alphabeta(board, depth - 1, -beta, -alpha, max_branch=max_branch)
-        board.pop()
-        if score > best:
-            best = score
-        if score > alpha:
-            alpha = score
-        if alpha >= beta:
-            break
-    return best
-
-
-# Chế độ 1: Người mới (thuần Masked Softmax lấy mẫu có trọng số từ Top-8)
 def _select_beginner_move(board: chess.Board, engine, top_k: int, temperature: float):
     candidates = engine.get_top_legal_moves(board, top_k=top_k, temperature=temperature)
     if not candidates:
@@ -275,22 +614,15 @@ def _select_beginner_move(board: chess.Board, engine, top_k: int, temperature: f
     return random.choices(moves, weights=weights, k=1)[0]
 
 
-# Chế độ 2 & 3: Nghiệp dư (1-ply) và Câu lạc bộ (Selective 2-ply)
-def _select_heuristic_or_2ply(
-    board: chess.Board, engine, top_k: int, temperature: float, use_2ply: bool
-):
+def _select_amateur_move(board: chess.Board, engine, top_k: int, temperature: float):
     legal_moves = list(board.legal_moves)
     if not legal_moves:
         return None
 
-    llm_candidates = engine.get_top_legal_moves(
-        board, top_k=max(top_k, 8), temperature=temperature
-    )
+    llm_candidates = engine.get_top_legal_moves(board, top_k=max(top_k, 8), temperature=temperature)
     prob_map = {uci: prob for uci, _, prob in llm_candidates}
     piece_vals = Config.PIECE_VALUES
     us, them = board.turn, not board.turn
-    our_mat = sum(len(board.pieces(pt, us)) * val for pt, val in piece_vals.items())
-    their_mat = sum(len(board.pieces(pt, them)) * val for pt, val in piece_vals.items())
 
     scored = []
     for move in legal_moves:
@@ -310,123 +642,23 @@ def _select_heuristic_or_2ply(
         if board.is_checkmate():
             board.pop()
             return move
-        if (board.is_stalemate() or board.is_repetition(2)) and our_mat >= their_mat:
-            score -= 200.0
         if attacker and attacker.piece_type != chess.KING and board.is_attacked_by(them, move.to_square):
             p_val = piece_vals.get(attacker.piece_type, 1.0)
             score -= p_val * (2.6 if not board.is_attacked_by(us, move.to_square) else 0.8)
         board.pop()
-        scored.append((score, llm_prob, move))
+        scored.append((score, move))
 
     scored.sort(key=lambda item: item[0], reverse=True)
-
-    if use_2ply:
-        check_n = min(top_k, len(scored))
-        refined = []
-        for score, llm_prob, move in scored[:check_n]:
-            board.push(move)
-            worst_pen = 0.0
-            if not board.is_game_over():
-                for opp in board.legal_moves:
-                    pen = 0.0
-                    if board.is_capture(opp):
-                        v = board.piece_at(opp.to_square)
-                        a = board.piece_at(opp.from_square)
-                        vv = piece_vals.get(v.piece_type, 1.0) if v else 1.0
-                        av = piece_vals.get(a.piece_type, 1.0) if a else 1.0
-                        pen = vv * 2.5 if not board.is_attacked_by(us, opp.to_square) else max(0.0, (vv - av) * 2.0)
-                    board.push(opp)
-                    if board.is_checkmate():
-                        pen = 500.0
-                    board.pop()
-                    if pen > worst_pen:
-                        worst_pen = pen
-            board.pop()
-            refined.append((score - worst_pen, llm_prob, move))
-        scored[:check_n] = refined
-        scored.sort(key=lambda item: item[0], reverse=True)
-
-    return scored[0][2]
-
-
-# Chế độ 4: Tối đa (Policy-Guided Alpha-Beta 3-ply + Piece-Square Tables)
-def _select_alphabeta_3ply(board: chess.Board, engine, top_k: int, temperature: float):
-    legal_moves = list(board.legal_moves)
-    if not legal_moves:
-        return None
-    if len(legal_moves) == 1:
-        return legal_moves[0]
-
-    ply_count = len(board.move_stack)
-    eff_temp = 0.55 if ply_count < 8 else temperature
-    llm_candidates = engine.get_top_legal_moves(
-        board, top_k=max(top_k, 10), temperature=eff_temp
-    )
-    prob_map = {uci: prob for uci, _, prob in llm_candidates}
-
-    # Gộp Top-K của ChessGPT với các nước chiếu hết/ăn quân/phong cấp để không bỏ sót chiến thuật
-    candidate_set = {}
-    for uci, _, prob in llm_candidates[:top_k]:
-        mv = chess.Move.from_uci(uci)
-        if mv in legal_moves:
-            candidate_set[uci] = (mv, prob)
-
-    for mv in legal_moves:
-        if board.gives_check(mv) or mv.promotion == chess.QUEEN:
-            candidate_set.setdefault(mv.uci(), (mv, prob_map.get(mv.uci(), 0.0)))
-        elif board.is_capture(mv):
-            victim = board.piece_at(mv.to_square)
-            attacker = board.piece_at(mv.from_square)
-            v_val = _MAT_CP.get(victim.piece_type, 100) if victim else 100
-            a_val = _MAT_CP.get(attacker.piece_type, 100) if attacker else 100
-            if v_val >= a_val or not board.is_attacked_by(not board.turn, mv.to_square):
-                candidate_set.setdefault(mv.uci(), (mv, prob_map.get(mv.uci(), 0.0)))
-
-    candidates = list(candidate_set.values())
-    candidates.sort(
-        key=lambda item: item[1] * 250.0 + _move_order_key(board, item[0]) * 0.05,
-        reverse=True,
-    )
-
-    scored_root = []
-    alpha = -_MATE_SCORE - 100
-    beta = _MATE_SCORE + 100
-
-    for move, llm_prob in candidates[:14]:
-        board.push(move)
-        if board.is_checkmate():
-            board.pop()
-            return move
-
-        # Tìm kiếm sâu thêm 2 ply (tổng 3 ply kể từ nước gốc) kèm Quiescence 2 ply ở lá
-        ab_score = -_alphabeta(board, depth=2, alpha=-beta, beta=-alpha, max_branch=10)
-        board.pop()
-
-        # Cộng điểm tiên nghiệm (prior) của ChessGPT (tối đa +90 cp) để định hướng vị trí kiểu Đại kiện tướng
-        total_score = ab_score + int(round(llm_prob * 90.0))
-        scored_root.append((total_score, llm_prob, move))
-        if total_score > alpha:
-            alpha = total_score
-
-    scored_root.sort(key=lambda item: item[0], reverse=True)
-
-    # Đa dạng nhẹ ở 8 nước khai cuộc nếu có nhiều nhánh gần bằng điểm nhau
-    if ply_count < 8 and len(scored_root) >= 2:
-        top_sc = scored_root[0][0]
-        viable = [
-            (sc, pr, mv)
-            for sc, pr, mv in scored_root[:3]
-            if (top_sc - sc) <= 35 and pr >= 0.08
-        ]
-        if len(viable) >= 2:
-            weights = [max(pr, 0.05) for _, pr, _ in viable]
-            return random.choices([mv for _, _, mv in viable], weights=weights, k=1)[0]
-
-    return scored_root[0][2]
+    return scored[0][1]
 
 
 # Hàm điều phối chọn nước đi theo cấp độ khó ('beginner' | 'amateur' | 'club' | 'max')
-def select_tactical_move(board: chess.Board, engine, difficulty: str = "max"):
+def select_tactical_move(
+    board: chess.Board,
+    engine,
+    difficulty: str = "max",
+    time_budget: float = None,
+):
     profile = DIFFICULTY_PROFILES.get(difficulty, DIFFICULTY_PROFILES["max"])
     mode = profile["search_mode"]
     temp = profile["temperature"]
@@ -435,11 +667,13 @@ def select_tactical_move(board: chess.Board, engine, difficulty: str = "max"):
     if mode == "none":
         return _select_beginner_move(board, engine, top_k=top_k, temperature=temp)
     if mode == "1ply":
-        return _select_heuristic_or_2ply(
-            board, engine, top_k=top_k, temperature=temp, use_2ply=False
-        )
-    if mode == "2ply":
-        return _select_heuristic_or_2ply(
-            board, engine, top_k=top_k, temperature=temp, use_2ply=True
-        )
-    return _select_alphabeta_3ply(board, engine, top_k=top_k, temperature=temp)
+        return _select_amateur_move(board, engine, top_k=top_k, temperature=temp)
+
+    eff_temp = 0.50 if (len(board.move_stack) < 8 and difficulty == "max") else temp
+    llm_candidates = engine.get_top_legal_moves(board, top_k=top_k, temperature=eff_temp)
+    prob_map = {uci: prob for uci, _, prob in llm_candidates}
+
+    budget = time_budget if time_budget is not None else profile["time_budget"]
+    max_depth = profile.get("max_depth", 5)
+    searcher = _HybridSearcher(time_budget=budget, max_depth=max_depth)
+    return searcher.search(board, prob_map)
