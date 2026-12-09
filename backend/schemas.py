@@ -6,24 +6,24 @@ from pydantic import BaseModel, Field
 TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
     "standard": {
         "id": "standard",
-        "label": "Standard 60p",
+        "label": "Standard 60+30",
         "initial_sec": 3600,
-        "increment_sec": 0,
-        "description": "Cờ tiêu chuẩn — mỗi bên 60 phút đếm ngược.",
+        "increment_sec": 30,
+        "description": "Cờ tiêu chuẩn — 60 phút + 30 giây/nước.",
     },
     "rapid": {
         "id": "rapid",
-        "label": "Rapid 30p",
-        "initial_sec": 1800,
-        "increment_sec": 0,
-        "description": "Cờ nhanh — mỗi bên 30 phút đếm ngược.",
+        "label": "Rapid 15+10",
+        "initial_sec": 900,
+        "increment_sec": 10,
+        "description": "Cờ nhanh — 15 phút + 10 giây/nước.",
     },
     "blitz": {
         "id": "blitz",
-        "label": "Blitz 10p",
-        "initial_sec": 600,
-        "increment_sec": 0,
-        "description": "Cờ chớp — mỗi bên 10 phút đếm ngược.",
+        "label": "Blitz 3+2",
+        "initial_sec": 180,
+        "increment_sec": 2,
+        "description": "Cờ chớp — 3 phút + 2 giây/nước.",
     },
 }
 
