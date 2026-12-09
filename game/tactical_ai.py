@@ -11,68 +11,148 @@ import chess.polyglot
 from config import Config
 
 
-# Cấu hình 4 cấp độ khó cho người chơi + 2 chế độ Ablation Study cho báo cáo học thuật
+# 6 cấp độ chơi chuẩn từ Beginner (1200) đến GM (2700) + 2 chế độ Ablation Study
 DIFFICULTY_PROFILES = {
     "beginner": {
-        "label": "Người mới",
-        "elo_estimate": "950 - 1100",
-        "temperature": 1.40,
-        "top_k": 10,
+        "id": "beginner",
+        "label": "Beginner",
+        "elo_target": 1200,
+        "elo_estimate": "~1200",
+        "description": "Thuần ChessGPT 23M, đi đúng luật tự nhiên, phù hợp người mới.",
+        "temperature": 1.00,
+        "top_k": 6,
         "search_mode": "none",
-        "time_budget": 0.05,
+        "max_depth": 0,
+        "time_budget": 0.03,
         "policy_weight_cp": 0,
+        "public": True,
     },
-    "amateur": {
-        "label": "Nghiệp dư",
-        "elo_estimate": "1300 - 1450",
+    "casual": {
+        "id": "casual",
+        "label": "Casual",
+        "elo_target": 1500,
+        "elo_estimate": "~1500",
+        "description": "ChessGPT kết hợp tìm kiếm nông 1-ply + Quiescence, biết bắt quân cơ bản.",
         "temperature": 0.65,
         "top_k": 6,
         "search_mode": "cpp_hybrid",
-        "max_depth": 2,
-        "time_budget": 0.04,
-        "policy_weight_cp": 25,
+        "max_depth": 1,
+        "time_budget": 0.03,
+        "policy_weight_cp": 30,
+        "public": True,
     },
     "club": {
-        "label": "Câu lạc bộ",
-        "elo_estimate": "1600 - 1750",
-        "temperature": 0.25,
+        "id": "club",
+        "label": "Club",
+        "elo_target": 1800,
+        "elo_estimate": "~1800",
+        "description": "Tìm kiếm 2-ply + Quiescence, tránh treo quân và phản đòn sắc bén.",
+        "temperature": 0.35,
         "top_k": 8,
         "search_mode": "cpp_hybrid",
-        "max_depth": 4,
-        "time_budget": 0.15,
+        "max_depth": 2,
+        "time_budget": 0.06,
         "policy_weight_cp": 25,
+        "public": True,
     },
-    "max": {
-        "label": "Tối đa",
-        "elo_estimate": "1850 - 2050",
+    "advanced": {
+        "id": "advanced",
+        "label": "Advanced",
+        "elo_target": 2100,
+        "elo_estimate": "~2100",
+        "description": "Tìm kiếm 4-ply + PeSTO, đánh trung cuộc và chiến thuật tầm kiện tướng dự bị.",
+        "temperature": 0.25,
+        "top_k": 10,
+        "search_mode": "cpp_hybrid",
+        "max_depth": 4,
+        "time_budget": 0.12,
+        "policy_weight_cp": 25,
+        "public": True,
+    },
+    "master": {
+        "id": "master",
+        "label": "Master",
+        "elo_target": 2400,
+        "elo_estimate": "~2400",
+        "description": "Tìm kiếm 6-ply + ChessGPT Policy Ordering, áp lực tàn cuộc mạnh.",
+        "temperature": 0.18,
+        "top_k": 12,
+        "search_mode": "cpp_hybrid",
+        "max_depth": 6,
+        "time_budget": 0.22,
+        "policy_weight_cp": 25,
+        "public": True,
+    },
+    "gm": {
+        "id": "gm",
+        "label": "GM",
+        "elo_target": 2700,
+        "elo_estimate": "~2700",
+        "description": "Toàn lực hệ lai ChessGPT ONNX + C++17 Search Core (độ sâu 8-12 ply).",
         "temperature": 0.15,
         "top_k": 12,
         "search_mode": "cpp_hybrid",
         "max_depth": 12,
         "time_budget": 0.38,
         "policy_weight_cp": 25,
+        "public": True,
     },
-    # 2 chế độ chuyên dụng cho Bảng Ablation Study (Chỉ LLM vs Chỉ Search vs Hệ lai)
+    # Chế độ Ablation Study cho báo cáo học thuật
     "pure_llm": {
-        "label": "Ablation: Chỉ ChessGPT 23M",
-        "elo_estimate": "Ablation",
+        "id": "pure_llm",
+        "label": "Ablation: Pure ChessGPT",
+        "elo_target": 1115,
+        "elo_estimate": "~1115",
+        "description": "Chỉ ChessGPT 23M (greedy, không search).",
         "temperature": 0.15,
         "top_k": 1,
         "search_mode": "greedy_llm",
-        "time_budget": 0.05,
+        "max_depth": 0,
+        "time_budget": 0.03,
         "policy_weight_cp": 0,
+        "public": False,
     },
     "pure_search": {
-        "label": "Ablation: Chỉ C++ Search",
-        "elo_estimate": "Ablation",
+        "id": "pure_search",
+        "label": "Ablation: Pure C++ Search",
+        "elo_target": 2580,
+        "elo_estimate": "~2580",
+        "description": "Chỉ C++ Search Core (tắt ChessGPT policy).",
         "temperature": 0.15,
         "top_k": 0,
         "search_mode": "cpp_only",
         "max_depth": 12,
         "time_budget": 0.38,
         "policy_weight_cp": 0,
+        "public": False,
     },
 }
+
+# Bí danh tương thích ngược với script cũ (benchmark_elo.py, gui.py)
+DIFFICULTY_ALIASES = {
+    "amateur": "casual",
+    "max": "gm",
+}
+
+
+def resolve_difficulty(difficulty: str) -> str:
+    key = (difficulty or "gm").strip().lower()
+    key = DIFFICULTY_ALIASES.get(key, key)
+    return key if key in DIFFICULTY_PROFILES else "gm"
+
+
+def get_public_difficulty_profiles() -> list:
+    order = ["beginner", "casual", "club", "advanced", "master", "gm"]
+    return [
+        {
+            "id": DIFFICULTY_PROFILES[k]["id"],
+            "label": DIFFICULTY_PROFILES[k]["label"],
+            "elo_target": DIFFICULTY_PROFILES[k]["elo_target"],
+            "elo_estimate": DIFFICULTY_PROFILES[k]["elo_estimate"],
+            "description": DIFFICULTY_PROFILES[k]["description"],
+        }
+        for k in order
+    ]
 
 
 # =====================================================================
@@ -663,31 +743,39 @@ class _HybridSearcher:
                 alpha, beta = -_MATE_SCORE - 100, _MATE_SCORE + 100
                 a = alpha
                 for idx, mv in enumerate(root_moves):
+                    bonus = int(round(prob_map.get(mv.uci(), 0.0) * policy_weight_cp)) if policy_weight_cp > 0 else 0
                     work_board.push(mv)
                     try:
                         if idx == 0:
                             sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
+                            is_beat = True
                         else:
-                            sc = -self._negamax(work_board, depth - 1, -a - 1, -a, ply=1, allow_null=True)
-                            if a < sc < beta:
-                                sc = -self._negamax(work_board, depth - 1, -beta, -a, ply=1, allow_null=True)
+                            thresh = (a - bonus) if abs(a) < _MATE_SCORE - 1000 else a
+                            sc = -self._negamax(work_board, depth - 1, -thresh - 1, -thresh, ply=1, allow_null=True)
+                            is_beat = False
+                            if sc > thresh:
+                                sc = -self._negamax(work_board, depth - 1, -beta, -thresh, ply=1, allow_null=True)
+                                if sc > thresh:
+                                    is_beat = True
                     finally:
                         work_board.pop()
 
-                    total_sc = sc
-                    if policy_weight_cp > 0 and abs(sc) < _MATE_SCORE - 1000:
-                        total_sc = sc + int(round(prob_map.get(mv.uci(), 0.0) * policy_weight_cp))
-                    scored_root.append((total_sc, sc, mv))
-                    if total_sc > cur_best_score:
-                        cur_best_score = total_sc
-                        cur_best_move = mv
-                    if sc > a:
-                        a = sc
+                    if is_beat:
+                        adj_sc = (sc + bonus) if abs(sc) < _MATE_SCORE - 1000 else sc
+                        scored_root.append((adj_sc, sc, mv))
+                        if adj_sc > cur_best_score:
+                            cur_best_score = adj_sc
+                            cur_best_move = mv
+                        if adj_sc > a:
+                            a = adj_sc
 
                 best_move = cur_best_move
                 prev_score = cur_best_score
-                scored_root.sort(key=lambda item: item[0], reverse=True)
-                root_moves = [mv for _, _, mv in scored_root]
+                if scored_root:
+                    scored_root.sort(key=lambda item: item[0], reverse=True)
+                    pv_moves = [mv for _, _, mv in scored_root]
+                    rest = [mv for mv in root_moves if mv not in pv_moves]
+                    root_moves = pv_moves + rest
                 if abs(prev_score) >= _MATE_SCORE - 100:
                     break
             except _SearchTimeout:
@@ -712,15 +800,16 @@ def _select_greedy_llm_move(board: chess.Board, engine, temperature: float = 0.1
     return chess.Move.from_uci(candidates[0][0])
 
 
-# Hàm điều phối chọn nước đi theo cấp độ khó ('beginner' | 'amateur' | 'club' | 'max' | 'pure_llm' | 'pure_search')
+# Hàm điều phối chọn nước đi cho 6 mức độ khó (beginner | casual | club | advanced | master | gm)
 def select_tactical_move(
     board: chess.Board,
     engine,
-    difficulty: str = "max",
+    difficulty: str = "gm",
     time_budget: float = None,
     policy_weight_cp: int = None,
 ):
-    profile = DIFFICULTY_PROFILES.get(difficulty, DIFFICULTY_PROFILES["max"])
+    resolved = resolve_difficulty(difficulty)
+    profile = DIFFICULTY_PROFILES[resolved]
     mode = profile["search_mode"]
     temp = profile["temperature"]
     top_k = profile["top_k"]
@@ -740,7 +829,7 @@ def select_tactical_move(
         prob_map = {}
         eff_policy_weight = 0
     else:
-        eff_temp = 0.45 if (len(board.move_stack) < 8 and difficulty == "max") else temp
+        eff_temp = 0.45 if (len(board.move_stack) < 8 and resolved in ("master", "gm")) else temp
         llm_candidates = engine.get_top_legal_moves(board, top_k=top_k, temperature=eff_temp)
         prob_map = {uci: prob for uci, _, prob in llm_candidates}
 

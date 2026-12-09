@@ -25,3 +25,6 @@ venv/
 
 *.dll
 *.so
+*.db
+*.db-wal
+*.db-shm
