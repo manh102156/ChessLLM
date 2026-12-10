@@ -1,0 +1,12 @@
+services:
+  chessllm-arena:
+    build: .
+    container_name: chessllm-arena
+    ports:
+      - "8000:7860"
+    environment:
+      - PORT=7860
+      - CHESSLLM_STOCKFISH_PATH=/usr/games/stockfish
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
