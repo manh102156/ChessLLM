@@ -10,7 +10,6 @@ from config import Config
 from ai.tokenizer import ChessTokenizer
 from ai.network import ChessGPT
 
-
 # Bộ máy suy luận (Inference Engine) kết nối mạng Transformer ChessGPT với trạng thái bàn cờ
 class ChessLLMEngine:
     # Khởi tạo mô hình ở chế độ đánh giá (eval), tự đọc model_config từ checkpoint và làm nóng nhân CUDA
@@ -170,7 +169,6 @@ class ChessLLMEngine:
                 best_candidates.append(move)
 
         return random.choice(best_candidates)
-
 
 # Lớp điều khiển các Bot đối thủ tự động theo 3 cấp độ: RandomBot, GreedyBot và Stockfish (tùy chỉnh Elo)
 class OpponentBot:

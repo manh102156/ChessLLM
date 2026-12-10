@@ -6,7 +6,6 @@ import onnxruntime as ort
 from config import Config
 from ai.tokenizer import ChessTokenizer
 
-
 # Bộ máy suy luận nhẹ chạy bằng ONNX Runtime trên CPU (tốn < 250 MB RAM, dùng chung giao diện với ChessLLMEngine)
 class ChessONNXEngine:
     def __init__(

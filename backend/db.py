@@ -44,6 +44,7 @@ def build_pgn_from_uci(
     return game.accept(exporter)
 
 
+# Quản lý lưu trữ SQLite cho lịch sử ván đấu và cache phân tích Stockfish
 class GameDB:
     def __init__(self, db_path: str = "data/chessllm_arena.db"):
         self.db_path = str(Path(db_path))
@@ -58,8 +59,7 @@ class GameDB:
 
     def _init_schema(self):
         with self._connect() as conn:
-            conn.execute(
-                """
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS games (
                     id TEXT PRIMARY KEY,
                     mode TEXT NOT NULL,
@@ -75,8 +75,7 @@ class GameDB:
                     analysis_json TEXT,
                     created_at TEXT NOT NULL
                 )
-                """
-            )
+                """)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_games_created_at ON games(created_at DESC)"
             )

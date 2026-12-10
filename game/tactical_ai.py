@@ -8,9 +8,6 @@ from pathlib import Path
 import chess
 import chess.polyglot
 
-from config import Config
-
-
 # 6 cấp độ chơi chuẩn từ Beginner (1200) đến GM (2700) + 2 chế độ Ablation Study
 DIFFICULTY_PROFILES = {
     "beginner": {
@@ -134,12 +131,10 @@ DIFFICULTY_ALIASES = {
     "max": "gm",
 }
 
-
 def resolve_difficulty(difficulty: str) -> str:
     key = (difficulty or "gm").strip().lower()
     key = DIFFICULTY_ALIASES.get(key, key)
     return key if key in DIFFICULTY_PROFILES else "gm"
-
 
 def get_public_difficulty_profiles() -> list:
     order = ["beginner", "casual", "club", "advanced", "master", "gm"]
@@ -154,10 +149,9 @@ def get_public_difficulty_profiles() -> list:
         for k in order
     ]
 
-
-# =====================================================================
+# =
 # Cầu nối ctypes an toàn đa luồng tới lõi C++ (search_core.dll / .so)
-# =====================================================================
+# =
 class _CppSearchBridge:
     def __init__(self):
         self._lock = threading.Lock()
@@ -251,17 +245,14 @@ class _CppSearchBridge:
             return None
         return mv
 
-
 _CPP_BRIDGE = _CppSearchBridge()
-
 
 def is_cpp_search_available() -> bool:
     return _CPP_BRIDGE.available
 
-
-# =====================================================================
+# =
 # Dự phòng Python v2 (PeSTO + Iterative Deepening Alpha-Beta) nếu chưa build C++
-# =====================================================================
+# =
 _MG_PAWN = [
       0,   0,   0,   0,   0,   0,   0,   0,
     -35,  -1, -20, -23, -15,  24,  38, -22,
@@ -436,18 +427,15 @@ _PASSED_BONUS_EG = [0, 10, 18, 32, 55, 95, 155, 0]
 _MATE_SCORE = 100000
 _TT_EXACT, _TT_LOWER, _TT_UPPER = 0, 1, 2
 
-
 def chebyshev_dist(sq1: int, sq2: int) -> int:
     return max(
         abs(chess.square_file(sq1) - chess.square_file(sq2)),
         abs(chess.square_rank(sq1) - chess.square_rank(sq2)),
     )
 
-
 def center_manhattan_dist(sq: int) -> int:
     f, r = chess.square_file(sq), chess.square_rank(sq)
     return max(3 - f, f - 4, 0) + max(3 - r, r - 4, 0)
-
 
 def evaluate_board_cp(board: chess.Board) -> int:
     mg_w = mg_b = eg_w = eg_b = 0
@@ -550,10 +538,8 @@ def evaluate_board_cp(board: chess.Board) -> int:
 
     return score if board.turn == chess.WHITE else -score
 
-
 class _SearchTimeout(Exception):
     pass
-
 
 class _HybridSearcher:
     def __init__(self, time_budget: float = 0.45, max_depth: int = 6):
@@ -783,7 +769,6 @@ class _HybridSearcher:
 
         return best_move
 
-
 def _select_beginner_move(board: chess.Board, engine, top_k: int, temperature: float):
     candidates = engine.get_top_legal_moves(board, top_k=top_k, temperature=temperature)
     if not candidates:
@@ -792,13 +777,11 @@ def _select_beginner_move(board: chess.Board, engine, top_k: int, temperature: f
     weights = [max(prob, 0.01) for _, _, prob in candidates]
     return random.choices(moves, weights=weights, k=1)[0]
 
-
 def _select_greedy_llm_move(board: chess.Board, engine, temperature: float = 0.15):
     candidates = engine.get_top_legal_moves(board, top_k=1, temperature=temperature)
     if not candidates:
         return next(iter(board.legal_moves), None)
     return chess.Move.from_uci(candidates[0][0])
-
 
 # Hàm điều phối chọn nước đi cho 6 mức độ khó (beginner | casual | club | advanced | master | gm)
 def select_tactical_move(

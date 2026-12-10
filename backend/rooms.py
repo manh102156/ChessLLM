@@ -1,7 +1,7 @@
 import asyncio
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Set
 
 import chess
@@ -10,18 +10,14 @@ from fastapi import WebSocket
 from backend.db import GameDB
 from backend.schemas import TIME_CONTROLS
 
-
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 RECONNECT_GRACE_SEC = 30
-
 
 def _gen_room_code(length: int = 6) -> str:
     return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(length))
 
-
 def _gen_token() -> str:
     return secrets.token_urlsafe(12)
-
 
 @dataclass
 class PlayerSlot:
@@ -30,8 +26,8 @@ class PlayerSlot:
     name: str = ""
     ws: Optional[WebSocket] = None
     connected: bool = False
+    ready: bool = False
     disconnect_task: Optional[asyncio.Task] = None
-
 
 class PvPRoom:
     def __init__(
@@ -53,7 +49,7 @@ class PvPRoom:
         self.moves_uci: List[str] = []
         self.moves_san: List[str] = []
 
-        self.status = "waiting"  # waiting | active | finished
+        self.status = "waiting"  # waiting | ready_check | active | finished
         self.result: Optional[str] = None
         self.termination: Optional[str] = None
         self.saved_game_id: Optional[str] = None
@@ -86,7 +82,7 @@ class PvPRoom:
     def _current_clocks(self) -> Dict[str, float]:
         w = self.clocks["white"]
         b = self.clocks["black"]
-        if self.status == "active" and self.last_turn_ts is not None and len(self.moves_uci) >= 1:
+        if self.status == "active" and self.last_turn_ts is not None:
             elapsed = max(0.0, time.monotonic() - self.last_turn_ts)
             if self.board.turn == chess.WHITE:
                 w = max(0.0, w - elapsed)
@@ -95,7 +91,7 @@ class PvPRoom:
         return {"white": round(w, 1), "black": round(b, 1)}
 
     def _sync_active_clock(self) -> Optional[str]:
-        if self.status != "active" or self.last_turn_ts is None or len(self.moves_uci) < 1:
+        if self.status != "active" or self.last_turn_ts is None:
             return None
         now = time.monotonic()
         elapsed = max(0.0, now - self.last_turn_ts)
@@ -123,11 +119,13 @@ class PvPRoom:
                     "name": self.players["white"].name or "Đang chờ...",
                     "joined": bool(self.players["white"].token),
                     "connected": self.players["white"].connected,
+                    "ready": self.players["white"].ready,
                 },
                 "black": {
                     "name": self.players["black"].name or "Đang chờ...",
                     "joined": bool(self.players["black"].token),
                     "connected": self.players["black"].connected,
+                    "ready": self.players["black"].ready,
                 },
             },
             "draw_offer_from": self.draw_offer_from,
@@ -260,15 +258,15 @@ class PvPRoom:
             if role == "spectator":
                 self.spectators.add(ws)
 
-            # Bắt đầu ván khi cả 2 ghế đã có người
+            # Chuyển sang xác nhận sẵn sàng khi cả 2 ghế đã có người
             if (
                 self.status == "waiting"
                 and self.players["white"].token
                 and self.players["black"].token
             ):
-                self.status = "active"
-                self.last_turn_ts = time.monotonic()
-                self._start_clock_loop()
+                self.status = "ready_check"
+                self.players["white"].ready = False
+                self.players["black"].ready = False
 
             welcome = {
                 "type": "joined",
@@ -290,6 +288,11 @@ class PvPRoom:
                 return
             slot.connected = False
             slot.ws = None
+
+            if self.status == "ready_check":
+                slot.ready = False
+                await self.broadcast(self.snapshot())
+                return
 
             if self.status == "active":
                 await self.broadcast(
@@ -325,6 +328,42 @@ class PvPRoom:
             return
 
         async with self.lock:
+            if self.status == "ready_check":
+                if msg_type == "ready":
+                    self.players[role].ready = True
+                    if self.players["white"].ready and self.players["black"].ready:
+                        self.status = "active"
+                        self.last_turn_ts = time.monotonic()
+                        self._start_clock_loop()
+                        await self.broadcast(
+                            {"type": "match_started", "state": self.snapshot()}
+                        )
+                    else:
+                        await self.broadcast(self.snapshot())
+                    return
+                if msg_type == "cancel_ready":
+                    leaving = self.players[role]
+                    leaving.token = ""
+                    leaving.name = ""
+                    leaving.ws = None
+                    leaving.connected = False
+                    leaving.ready = False
+                    other_color = "black" if role == "white" else "white"
+                    self.players[other_color].ready = False
+                    self.status = "waiting"
+                    await self.broadcast(
+                        {
+                            "type": "ready_cancelled",
+                            "by": role,
+                            "state": self.snapshot(),
+                        }
+                    )
+                    return
+                await ws.send_json(
+                    {"type": "error", "message": "Ván đấu đang chờ cả hai người chơi xác nhận Sẵn sàng."}
+                )
+                return
+
             if self.status != "active":
                 await ws.send_json({"type": "error", "message": "Ván đấu chưa bắt đầu hoặc đã kết thúc."})
                 return
@@ -399,7 +438,6 @@ class PvPRoom:
                     self.draw_offer_from = None
                     await self.broadcast({"type": "draw_declined", "by": role})
 
-
 class RoomManager:
     def __init__(self, db: GameDB):
         self.db = db
@@ -426,4 +464,4 @@ class RoomManager:
         return self.rooms.get((room_id or "").strip().upper())
 
     def active_count(self) -> int:
-        return sum(1 for r in self.rooms.values() if r.status in ("waiting", "active"))
+        return sum(1 for r in self.rooms.values() if r.status in ("waiting", "ready_check", "active"))

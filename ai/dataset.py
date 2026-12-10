@@ -11,7 +11,6 @@ from tqdm import tqdm
 from config import Config
 from ai.tokenizer import ChessTokenizer
 
-
 # Tìm toàn bộ file .pgn (hỗ trợ cả thư mục con khi Kaggle tự giải nén file .zip)
 def find_pgn_files(data_dir: str) -> list:
     pgn_files = sorted(glob.glob(os.path.join(data_dir, "**", "*.pgn"), recursive=True))
@@ -20,7 +19,6 @@ def find_pgn_files(data_dir: str) -> list:
             f"Không tìm thấy file .pgn nào trong thư mục: {data_dir}"
         )
     return pgn_files
-
 
 # Kiểm tra ván cờ có đạt tiêu chuẩn chất lượng huấn luyện hay không
 def _is_valid_game(game, min_moves: int, min_draw_moves: int) -> bool:
@@ -33,7 +31,6 @@ def _is_valid_game(game, min_moves: int, min_draw_moves: int) -> bool:
         return False
 
     return True
-
 
 # Đọc tuần tự các file .pgn, mã hóa ngay sang mảng nhị phân uint16 để tiết kiệm RAM
 def build_memmap_dataset(
@@ -179,7 +176,6 @@ def build_memmap_dataset(
     )
     return tokenizer, meta
 
-
 # Lớp Dataset PyTorch đọc trực tiếp từ numpy.memmap theo chỉ mục (tốn rất ít RAM, an toàn với multi-worker)
 class ChessMemmapDataset(Dataset):
     def __init__(
@@ -248,7 +244,6 @@ class ChessMemmapDataset(Dataset):
             for i in range(num_games)
         ]
 
-
 # Đóng gói DataLoader cho Train/Val/Test từ bộ dữ liệu memmap
 def get_dataloaders(
     batch_size: int = Config.BATCH_SIZE,
@@ -290,7 +285,6 @@ def get_dataloaders(
     # Lấy mẫu 1.000 ván Test cho bài đo Legal Move Rate (nhẹ RAM, đủ 2.500 thế cờ)
     test_games_sample = test_ds.sample_games_as_lists(max_games=1000)
     return tokenizer, train_loader, val_loader, test_loader, test_games_sample, meta
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(

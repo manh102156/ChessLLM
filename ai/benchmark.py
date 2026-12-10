@@ -12,7 +12,6 @@ from config import Config
 from ai.engine import ChessLLMEngine, OpponentBot
 from game.tactical_ai import select_tactical_move
 
-
 # Đánh giá hàm mất mát Cross-Entropy, độ bối rối (Perplexity) và độ chính xác Top-K trên tập dữ liệu
 def evaluate_on_loader(model, dataloader, tokenizer, device, desc="Eval"):
     model.eval()
@@ -63,7 +62,6 @@ def evaluate_on_loader(model, dataloader, tokenizer, device, desc="Eval"):
         "top3_acc": round((correct_top3 / max(total_move_tokens, 1)) * 100.0, 2),
         "top5_acc": round((correct_top5 / max(total_move_tokens, 1)) * 100.0, 2),
     }
-
 
 # Đo tỷ lệ tự sinh nước đi hợp lệ tự nhiên (Unmasked) và độ chính xác sau khi lọc (Masked) theo lô (Batched)
 @torch.no_grad()
@@ -185,7 +183,6 @@ def evaluate_legal_move_rate(
         ),
     }
 
-
 # Đánh giá tỷ lệ hoàn thành ván cờ và kết quả Thắng/Hòa/Thua trước Bot đối thủ (Random / Greedy / Stockfish)
 def run_match_benchmark(
     engine: ChessLLMEngine, bot_mode="random", num_games=20, max_plies=160
@@ -256,7 +253,6 @@ def run_match_benchmark(
         "score_rate": round(((wins + 0.5 * draws) / max(num_games, 1)) * 100.0, 1),
         "avg_plies": round(total_plies / max(num_games, 1), 1),
     }
-
 
 # Kết xuất biểu đồ hội tụ Cross-Entropy Loss và bảng chỉ số đánh giá Benchmark ra file ảnh bằng OpenCV
 def draw_benchmark_chart_opencv(

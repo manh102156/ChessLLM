@@ -1,0 +1,1649 @@
+import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.0.0-beta.8/+esm';
+import { Chessground } from 'https://cdn.jsdelivr.net/npm/chessground@9.2.1/+esm';
+import { initReviewModule } from '/static/review.js';
+
+// BỘ ICON SVG ĐỒNG NHẤT
+const ICONS = {
+  pause: '<svg class="ui-icon" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
+  play: '<svg class="ui-icon" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  close: '<svg class="ui-icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+};
+
+// TIỆN ÍCH CHUNG
+const PIECE_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+const START_COUNTS = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+const WHITE_UNICODE = { q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' };
+const BLACK_UNICODE = { q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+
+const HINT_DELAY_BY_TC = {
+  blitz: 3,     // Blitz 3+2 -> đếm ngược 3 giây
+  rapid: 6,     // Rapid 15+10 -> đếm ngược 6 giây
+  standard: 10, // Standard 60+30 -> đếm ngược 10 giây (chuẩn bản Desktop App)
+};
+
+function getHintDelaySec() {
+  return HINT_DELAY_BY_TC[app.timeControlId] ?? 5;
+}
+
+const TERMINATION_VI = {
+  checkmate: 'Chiếu hết',
+  stalemate: 'Hòa Pat (Stalemate)',
+  threefold_repetition: 'Hòa lặp lại thế cờ 3 lần',
+  insufficient_material: 'Hòa không đủ lực chiếu hết',
+  fifty_moves: 'Hòa luật 50 nước',
+  timeout: 'Hết thời gian',
+  resign: 'Đầu hàng',
+  draw_agreement: 'Thỏa thuận hòa',
+  abandonment: 'Đối thủ rời phòng quá 30 giây',
+};
+
+function formatClock(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function showToast(msg, ms = 3000) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+function computeCaptured(chess) {
+  const curW = { p: 0, n: 0, b: 0, r: 0, q: 0 };
+  const curB = { p: 0, n: 0, b: 0, r: 0, q: 0 };
+  let matW = 0;
+  let matB = 0;
+
+  for (const row of chess.board()) {
+    for (const sq of row) {
+      if (!sq || sq.type === 'k') continue;
+      if (sq.color === 'w') { curW[sq.type] += 1; matW += PIECE_VAL[sq.type]; }
+      else { curB[sq.type] += 1; matB += PIECE_VAL[sq.type]; }
+    }
+  }
+
+  let capByWhite = '';
+  let capByBlack = '';
+  for (const t of ['q', 'r', 'b', 'n', 'p']) {
+    capByWhite += BLACK_UNICODE[t].repeat(Math.max(0, START_COUNTS[t] - curB[t]));
+    capByBlack += WHITE_UNICODE[t].repeat(Math.max(0, START_COUNTS[t] - curW[t]));
+  }
+  return { capByWhite, capByBlack, diffWhite: matW - matB, diffBlack: matB - matW };
+}
+
+function getLegalDests(chess) {
+  const dests = new Map();
+  for (const m of chess.moves({ verbose: true })) {
+    if (!dests.has(m.from)) dests.set(m.from, []);
+    dests.get(m.from).push(m.to);
+  }
+  return dests;
+}
+
+function isPromotionMove(chess, orig, dest) {
+  const piece = chess.get(orig);
+  if (!piece || piece.type !== 'p') return false;
+  return (piece.color === 'w' && dest[1] === '8') || (piece.color === 'b' && dest[1] === '1');
+}
+
+// TRẠNG THÁI ỨNG DỤNG
+const app = {
+  meta: { difficulties: [], time_controls: [] },
+  lobby: {
+    aiDifficulty: 'club',
+    aiTimeControl: 'blitz',
+    aiColor: 'white',
+    aiHintsEnabled: true,
+    pvpTimeControl: 'blitz',
+    pvpColor: 'white',
+  },
+  // Tỷ số phiên [whiteScore, blackScore] theo chế độ (kế thừa Desktop App)
+  scores: {
+    ai: [0, 0],
+    pvp: [0, 0],
+    sf_vs_llm: [0, 0],
+  },
+  mode: null, // 'ai' | 'pvp' | 'sf_vs_llm'
+  chess: new Chess(),
+  cg: null,
+  orientation: 'white',
+  playerColor: 'white', // 'white' | 'black' | 'spectator'
+  movesUci: [],
+  movesSan: [],
+  viewedPly: null, // null = đang xem nước hiện tại; số = xem lại lịch sử (kế thừa gui.py)
+  currentHints: [],
+  selectedHintIdx: null, // click thẻ gợi ý để nổi bật mũi tên (kế thừa gui.py)
+  hintsActive: false,    // trạng thái nút Gợi ý Bật / Tắt
+  hintCountdown: 0,      // số giây đếm ngược còn lại
+  hintTimer: null,
+  hintFetching: false,
+  hintRunId: 0,
+  clocks: { white: 180, black: 180 },
+  initialSec: 180,
+  incrementSec: 2,
+  timeControlId: 'blitz',
+  timeControlLabel: 'Blitz 3+2',
+  aiDifficulty: 'club',
+  aiDifficultyLabel: 'Club',
+  aiHintsEnabled: true,
+  aiThinking: false,
+  gameStatus: 'idle', // 'idle' | 'waiting' | 'active' | 'paused' | 'finished'
+  lastTickTs: null,
+  clockTimer: null,
+  pendingPromo: null,
+  lastSavedGameId: null,
+  lastResult: null,
+  lastTermination: null,
+  // PvP WebSocket
+  ws: null,
+  roomId: null,
+  playerToken: null,
+  pvpPlayers: {
+    white: { name: 'Trắng', connected: true },
+    black: { name: 'Đen', connected: true },
+  },
+  // Hidden Lab: ChessLLM vs Stockfish
+  lab: {
+    llmDifficulty: 'gm',
+    llmLabel: 'GM',
+    llmColor: 'white',
+    sfElo: 1800,
+    delayMs: 650,
+    timer: null,
+    runId: 0,
+  },
+};
+
+function updateTopbarNavigation(activeView) {
+  const backBtn = document.getElementById('btn-back-lobby');
+  if (!backBtn) return;
+  const viewName = activeView || (
+    document.getElementById('view-review').classList.contains('active')
+      ? 'review'
+      : document.getElementById('view-arena').classList.contains('active')
+        ? 'arena'
+        : 'lobby'
+  );
+  // Chỉ hiện nút Về sảnh khi ở Phân tích hoặc khi Phòng đấu đã kết thúc/đang chờ
+  const canReturnFromArena = app.gameStatus === 'finished' || app.gameStatus === 'waiting' || app.gameStatus === 'ready_check' || app.gameStatus === 'idle';
+  const showBack = viewName === 'review' || (viewName === 'arena' && canReturnFromArena);
+  backBtn.classList.toggle('hidden', !showBack);
+}
+
+function goHomeToLobby() {
+  document.getElementById('resign-confirm-modal')?.classList.add('hidden');
+  document.getElementById('pvp-ready-modal')?.classList.add('hidden');
+  closeWebSocket();
+  stopLabLoop();
+  stopLocalClockLoop();
+  stopHintCountdown();
+  if (location.pathname.startsWith('/room/')) history.pushState({}, '', '/');
+  switchView('lobby');
+  loadRecentGames();
+}
+
+function switchView(name) {
+  document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+  document.getElementById(`view-${name}`).classList.add('active');
+  updateTopbarNavigation(name);
+}
+
+const reviewModule = initReviewModule({ showToast, switchView });
+
+// NẠP CẤU HÌNH TỪ BACKEND
+async function loadMeta() {
+  try {
+    const resp = await fetch('/api/meta');
+    app.meta = await resp.json();
+    renderLobbyOptions();
+    populateLabTierSelect();
+  } catch {
+    showToast('Không kết nối được tới Backend.');
+  }
+}
+
+function renderLobbyOptions() {
+  const tierGrid = document.getElementById('ai-tier-grid');
+  tierGrid.innerHTML = '';
+  for (const d of app.meta.difficulties) {
+    const btn = document.createElement('button');
+    btn.className = `tier-btn ${d.id === app.lobby.aiDifficulty ? 'active' : ''}`;
+    btn.dataset.value = d.id;
+    const eloNum = d.elo_target ?? d.elo ?? '';
+    btn.innerHTML = `<div class="tier-name">${d.label}</div><div class="tier-elo">~${eloNum} Elo</div>`;
+    btn.addEventListener('click', () => {
+      app.lobby.aiDifficulty = d.id;
+      tierGrid.querySelectorAll('.tier-btn').forEach((b) => b.classList.toggle('active', b.dataset.value === d.id));
+    });
+    tierGrid.appendChild(btn);
+  }
+
+  const buildTcGroup = (containerId, key) => {
+    const el = document.getElementById(containerId);
+    el.innerHTML = '';
+    for (const tc of app.meta.time_controls) {
+      const btn = document.createElement('button');
+      btn.className = `seg-btn ${tc.id === app.lobby[key] ? 'active' : ''}`;
+      btn.dataset.value = tc.id;
+      btn.textContent = tc.label;
+      btn.addEventListener('click', () => {
+        app.lobby[key] = tc.id;
+        el.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.value === tc.id));
+      });
+      el.appendChild(btn);
+    }
+  };
+  buildTcGroup('ai-tc-group', 'aiTimeControl');
+  buildTcGroup('pvp-tc-group', 'pvpTimeControl');
+}
+
+function populateLabTierSelect() {
+  const sel = document.getElementById('lab-llm-tier');
+  sel.innerHTML = '';
+  for (const d of app.meta.difficulties) {
+    const opt = document.createElement('option');
+    opt.value = d.id;
+    opt.textContent = `${d.label} (~${d.elo_target ?? ''} Elo)`;
+    if (d.id === 'gm') opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+async function loadRecentGames() {
+  const listEl = document.getElementById('recent-games-list');
+  try {
+    const resp = await fetch('/api/games?limit=15');
+    const games = await resp.json();
+    if (!games.length) {
+      listEl.innerHTML = '<div class="empty-state">Chưa có ván đấu nào được lưu.</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    for (const g of games) {
+      const row = document.createElement('div');
+      row.className = 'game-item';
+      const tcMeta = app.meta.time_controls.find((t) => t.id === g.time_control);
+      const tcText = tcMeta ? tcMeta.label : g.time_control;
+      const modeTag = g.mode === 'sf_vs_llm' ? 'Lab' : g.mode === 'pvp' ? 'PvP' : 'PvE';
+      row.innerHTML = `
+        <div>
+          <div class="game-item-title">${g.white_name} vs ${g.black_name} <span class="result-pill mono">${g.result}</span></div>
+          <div class="game-item-meta">${modeTag} · ${tcText} · ${g.plies} nước · ${TERMINATION_VI[g.termination] || g.termination}</div>
+        </div>
+        <div class="game-item-actions">
+          <button class="btn btn-sm btn-secondary btn-analyze-item">Phân tích</button>
+          <button class="btn-icon-del" title="Xóa ván đấu khỏi kho">${ICONS.close}</button>
+        </div>
+      `;
+      row.querySelector('.btn-analyze-item').addEventListener('click', async () => {
+        const dResp = await fetch(`/api/games/${g.id}`);
+        const detail = await dResp.json();
+        reviewModule.analyzePayload({
+          moves: detail.moves_uci,
+          gameId: detail.id,
+          headers: { White: detail.white_name, Black: detail.black_name, Result: detail.result },
+        });
+      });
+      row.querySelector('.btn-icon-del').addEventListener('click', async () => {
+        try {
+          const resp = await fetch(`/api/games/${g.id}`, { method: 'DELETE' });
+          if (!resp.ok) throw new Error('Không xóa được ván đấu.');
+          row.remove();
+          showToast('Đã xóa ván đấu khỏi kho.');
+          if (!listEl.children.length) {
+            listEl.innerHTML = '<div class="empty-state">Chưa có ván đấu nào được lưu.</div>';
+          }
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      listEl.appendChild(row);
+    }
+  } catch {
+    listEl.innerHTML = '<div class="empty-state">Không tải được danh sách ván đấu.</div>';
+  }
+}
+
+// BÀN CỜ ARENA & XEM LẠI LỊCH SỬ
+function ensureArenaBoard() {
+  if (!app.cg) {
+    app.cg = Chessground(document.getElementById('arena-board'), {
+      orientation: app.orientation,
+      coordinates: false,
+      movable: {
+        free: false,
+        color: 'white',
+        dests: new Map(),
+        events: { after: onUserBoardMove },
+      },
+      draggable: { showGhost: true },
+      animation: { enabled: true, duration: 160 },
+      drawable: { enabled: true, visible: true },
+    });
+
+    // Nếu đang xem lại lịch sử, click vào bàn cờ sẽ quay về nước hiện tại (giống gui.py)
+    document.getElementById('arena-board').addEventListener('mousedown', () => {
+      if (app.viewedPly !== null) {
+        app.viewedPly = null;
+        syncBoardAndHUD();
+      }
+    });
+  }
+}
+
+function getDisplayBoard() {
+  const total = app.movesUci.length;
+  if (app.viewedPly === null || app.viewedPly >= total) {
+    app.viewedPly = null;
+    return { board: app.chess, isHistory: false, lastUci: total ? app.movesUci[total - 1] : null };
+  }
+  const replay = new Chess();
+  for (let i = 0; i < app.viewedPly; i++) {
+    const u = app.movesUci[i];
+    replay.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u.length > 4 ? u[4] : undefined });
+  }
+  return {
+    board: replay,
+    isHistory: true,
+    lastUci: app.viewedPly > 0 ? app.movesUci[app.viewedPly - 1] : null,
+  };
+}
+
+function stopHintCountdown() {
+  app.hintRunId += 1;
+  if (app.hintTimer) {
+    clearInterval(app.hintTimer);
+    app.hintTimer = null;
+  }
+  app.hintFetching = false;
+}
+
+function isPlayerTurnAI() {
+  if (app.mode !== 'ai' || app.gameStatus !== 'active' || app.aiThinking) return false;
+  const turnColor = app.chess.turn() === 'w' ? 'white' : 'black';
+  return turnColor === app.playerColor;
+}
+
+function updateHintCountdownBadge() {
+  const badge = document.getElementById('hint-countdown');
+  if (!badge) return;
+  badge.classList.remove('ready');
+  if (app.gameStatus === 'finished') {
+    badge.textContent = 'Kết thúc';
+  } else if (app.gameStatus === 'paused') {
+    badge.textContent = 'Tạm dừng';
+  } else if (app.viewedPly !== null) {
+    badge.textContent = 'Đang xem lại';
+  } else if (!isPlayerTurnAI()) {
+    badge.textContent = 'Lượt máy';
+  } else if (app.hintFetching) {
+    badge.textContent = 'Đang tính...';
+  } else if (app.currentHints.length > 0) {
+    badge.textContent = 'Sẵn sàng';
+    badge.classList.add('ready');
+  } else {
+    badge.textContent = `${Math.max(0, app.hintCountdown)}s`;
+  }
+}
+
+function renderHintArrowsAndCards() {
+  const card = document.getElementById('hint-results-card');
+  const listEl = document.getElementById('hint-list');
+  const showPanel = app.mode === 'ai' && app.aiHintsEnabled && app.hintsActive;
+
+  if (!showPanel) {
+    card.classList.add('hidden');
+    if (app.cg) app.cg.set({ drawable: { autoShapes: [] } });
+    return;
+  }
+
+  card.classList.remove('hidden');
+  updateHintCountdownBadge();
+
+  if (!app.currentHints.length || app.viewedPly !== null || !isPlayerTurnAI()) {
+    if (app.cg) app.cg.set({ drawable: { autoShapes: [] } });
+    listEl.innerHTML = '';
+    return;
+  }
+
+  const brushes = ['green', 'blue', 'yellow'];
+  const swatchColors = ['#81b64c', '#5c9ce6', '#e2a83c'];
+  const shapes = [];
+
+  app.currentHints.forEach((h, i) => {
+    if (app.selectedHintIdx !== null && app.selectedHintIdx !== i) return;
+    shapes.push({
+      orig: h.uci.slice(0, 2),
+      dest: h.uci.slice(2, 4),
+      brush: brushes[i] || 'yellow',
+    });
+  });
+
+  if (app.cg) app.cg.set({ drawable: { autoShapes: shapes } });
+
+  listEl.innerHTML = '';
+  app.currentHints.forEach((h, i) => {
+    const color = swatchColors[i] || '#e2a83c';
+    const pct = Math.max(0, Math.min(100, Number(h.prob) || 0));
+    const row = document.createElement('div');
+    row.className = `hint-row ${app.selectedHintIdx === i ? 'selected' : ''}`;
+    row.innerHTML = `
+      <div class="hint-row-top">
+        <span><span class="hint-rank mono" style="color:${color}">#${i + 1}</span><strong class="mono">${h.san}</strong> <span class="muted mono">${h.uci}</span></span>
+        <span class="mono" style="color:${color}">${pct.toFixed(1)}%</span>
+      </div>
+      <div class="hint-bar-track"><div class="hint-bar-fill" style="width:${Math.max(pct, 2)}%;background:${color}"></div></div>
+    `;
+    row.addEventListener('click', () => {
+      app.viewedPly = null;
+      app.selectedHintIdx = app.selectedHintIdx === i ? null : i;
+      renderHintArrowsAndCards();
+    });
+    listEl.appendChild(row);
+  });
+}
+
+function clearHintsUI(turnOffToggle = false) {
+  stopHintCountdown();
+  app.currentHints = [];
+  app.selectedHintIdx = null;
+  app.hintCountdown = 0;
+  if (turnOffToggle) app.hintsActive = false;
+  if (app.cg) app.cg.set({ drawable: { autoShapes: [] } });
+  renderHintArrowsAndCards();
+}
+
+function scheduleHintCountdown() {
+  stopHintCountdown();
+  app.currentHints = [];
+  app.selectedHintIdx = null;
+  if (app.cg) app.cg.set({ drawable: { autoShapes: [] } });
+
+  if (!(app.mode === 'ai' && app.aiHintsEnabled && app.hintsActive)) {
+    renderHintArrowsAndCards();
+    return;
+  }
+  if (!isPlayerTurnAI()) {
+    renderHintArrowsAndCards();
+    return;
+  }
+
+  const runId = app.hintRunId;
+  app.hintCountdown = getHintDelaySec();
+  renderHintArrowsAndCards();
+
+  app.hintTimer = setInterval(() => {
+    if (runId !== app.hintRunId || !app.hintsActive || app.mode !== 'ai') {
+      stopHintCountdown();
+      return;
+    }
+    if (app.gameStatus !== 'active' || app.viewedPly !== null || !isPlayerTurnAI()) {
+      updateHintCountdownBadge();
+      return;
+    }
+    app.hintCountdown = Math.max(0, app.hintCountdown - 1);
+    if (app.hintCountdown <= 0) {
+      clearInterval(app.hintTimer);
+      app.hintTimer = null;
+      fetchHintsNow(runId);
+    } else {
+      renderHintArrowsAndCards();
+    }
+  }, 1000);
+}
+
+function toggleHintsMode() {
+  if (app.mode !== 'ai' || !app.aiHintsEnabled) return;
+  app.hintsActive = !app.hintsActive;
+  if (app.hintsActive) {
+    scheduleHintCountdown();
+  } else {
+    clearHintsUI(true);
+  }
+  syncBoardAndHUD();
+}
+
+function getSideNames() {
+  if (app.mode === 'ai') {
+    const llmName = `ChessLLM (${app.aiDifficultyLabel})`;
+    return app.playerColor === 'white'
+      ? { white: 'Bạn', black: llmName }
+      : { white: llmName, black: 'Bạn' };
+  }
+  if (app.mode === 'sf_vs_llm') {
+    const llmName = `ChessLLM (${app.lab.llmLabel})`;
+    const sfName = `Stockfish ${app.lab.sfElo}`;
+    return app.lab.llmColor === 'white'
+      ? { white: llmName, black: sfName }
+      : { white: sfName, black: llmName };
+  }
+  return {
+    white: app.pvpPlayers.white?.name || 'Trắng',
+    black: app.pvpPlayers.black?.name || 'Đen',
+  };
+}
+
+function renderOuterCoords(ranksId, filesId, orientation) {
+  const rEl = document.getElementById(ranksId);
+  const fEl = document.getElementById(filesId);
+  if (!rEl || !fEl) return;
+  const ranks = orientation === 'black' ? ['1','2','3','4','5','6','7','8'] : ['8','7','6','5','4','3','2','1'];
+  const files = orientation === 'black' ? ['h','g','f','e','d','c','b','a'] : ['a','b','c','d','e','f','g','h'];
+  rEl.innerHTML = ranks.map((r) => `<span>${r}</span>`).join('');
+  fEl.innerHTML = files.map((f) => `<span>${f}</span>`).join('');
+}
+
+function applyExactBoardSizes() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const arenaAvail = vw < 1024 ? Math.min(vw - 48, 480) : Math.min(vh - 204, 656);
+  const reviewAvail = vw < 1024 ? Math.min(vw - 64, 464) : Math.min(vh - 156, 640);
+  const arenaPx = Math.max(320, Math.floor(arenaAvail / 8) * 8);
+  const reviewPx = Math.max(320, Math.floor(reviewAvail / 8) * 8);
+  document.documentElement.style.setProperty('--arena-board', `${arenaPx}px`);
+  document.documentElement.style.setProperty('--review-board', `${reviewPx}px`);
+}
+applyExactBoardSizes();
+window.addEventListener('resize', applyExactBoardSizes);
+
+function syncBoardAndHUD() {
+  ensureArenaBoard();
+  renderOuterCoords('arena-coord-ranks', 'arena-coord-files', app.orientation);
+  const { board, isHistory, lastUci } = getDisplayBoard();
+  const turnColor = board.turn() === 'w' ? 'white' : 'black';
+  const canMove =
+    !isHistory &&
+    app.mode !== 'sf_vs_llm' &&
+    app.gameStatus === 'active' &&
+    !app.aiThinking &&
+    app.playerColor !== 'spectator' &&
+    turnColor === app.playerColor;
+
+  const lastMove = lastUci ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : undefined;
+
+  app.cg.set({
+    fen: board.fen(),
+    orientation: app.orientation,
+    turnColor,
+    check: board.inCheck(),
+    lastMove,
+    movable: {
+      free: false,
+      color: canMove ? app.playerColor : undefined,
+      dests: canMove ? getLegalDests(board) : new Map(),
+    },
+  });
+
+  const names = getSideNames();
+  const topColor = app.orientation === 'white' ? 'black' : 'white';
+  const bottomColor = app.orientation;
+  const connOf = (c) => (app.mode === 'pvp' ? Boolean(app.pvpPlayers[c]?.connected) : true);
+
+  document.getElementById('top-player-name').textContent = names[topColor];
+  document.getElementById('bottom-player-name').textContent = names[bottomColor];
+  document.getElementById('top-conn-dot').className = `conn-dot ${connOf(topColor) ? 'online' : 'offline'}`;
+  document.getElementById('bottom-conn-dot').className = `conn-dot ${connOf(bottomColor) ? 'online' : 'offline'}`;
+
+  const cap = computeCaptured(board);
+  document.getElementById('top-captured').textContent = topColor === 'white' ? cap.capByWhite : cap.capByBlack;
+  document.getElementById('bottom-captured').textContent = bottomColor === 'white' ? cap.capByWhite : cap.capByBlack;
+  document.getElementById('top-mat-diff').textContent = '';
+  document.getElementById('bottom-mat-diff').textContent = '';
+
+  document.getElementById('player-bar-top').classList.toggle('active-turn', !isHistory && app.gameStatus === 'active' && turnColor === topColor);
+  document.getElementById('player-bar-bottom').classList.toggle('active-turn', !isHistory && app.gameStatus === 'active' && turnColor === bottomColor);
+
+  // Header & tỉ số phiên (2 hàng ổn định, không cắt chữ, không nhảy khung)
+  const sc = app.scores[app.mode || 'ai'] || [0, 0];
+  document.getElementById('arena-score-line').textContent = `Trắng ${sc[0]} – ${sc[1]} Đen`;
+
+  const dot = document.getElementById('arena-status-dot');
+  dot.className = `status-dot ${app.gameStatus === 'paused' ? 'paused' : app.gameStatus === 'finished' ? 'finished' : ''}`;
+
+  const turnText = document.getElementById('arena-turn-text');
+  if (app.gameStatus === 'waiting') turnText.textContent = 'Đang chờ đối thủ';
+  else if (app.gameStatus === 'ready_check') turnText.textContent = 'Chờ xác nhận sẵn sàng';
+  else if (app.gameStatus === 'paused') turnText.textContent = 'Tạm dừng';
+  else if (app.gameStatus === 'finished') turnText.textContent = `Kết thúc (${app.lastResult || '*'})`;
+  else turnText.textContent = turnColor === 'white' ? 'Lượt Trắng' : 'Lượt Đen';
+
+  const isLab = app.mode === 'sf_vs_llm';
+  document.getElementById('arena-tc-sep').classList.toggle('hidden', isLab);
+  document.getElementById('arena-tc-badge').classList.toggle('hidden', isLab);
+  document.getElementById('arena-thinking-badge').classList.toggle('active', Boolean(app.aiThinking));
+
+  // Trạng thái các nút điều khiển
+  const pauseBtn = document.getElementById('btn-pause');
+  pauseBtn.classList.toggle('hidden', app.mode === 'pvp');
+  pauseBtn.innerHTML = app.gameStatus === 'paused'
+    ? `${ICONS.play}<span>Tiếp tục</span>`
+    : `${ICONS.pause}<span>Tạm dừng</span>`;
+  pauseBtn.disabled = app.gameStatus !== 'active' && app.gameStatus !== 'paused';
+  pauseBtn.classList.toggle('btn-paused-on', app.gameStatus === 'paused');
+
+  const isFinished = app.gameStatus === 'finished';
+  const hintBtn = document.getElementById('btn-hint');
+  hintBtn.classList.toggle('hidden', app.mode !== 'ai' || !app.aiHintsEnabled || isFinished);
+  hintBtn.textContent = app.hintsActive ? 'Gợi ý: Bật' : 'Gợi ý: Tắt';
+  hintBtn.classList.toggle('btn-hint-on', app.hintsActive);
+
+  const undoBtn = document.getElementById('btn-undo');
+  undoBtn.classList.toggle('hidden', app.mode !== 'ai' || isFinished);
+  undoBtn.disabled = app.movesUci.length === 0 || app.aiThinking || (app.gameStatus !== 'active' && app.gameStatus !== 'paused');
+  document.getElementById('btn-offer-draw').classList.toggle('hidden', app.mode !== 'pvp' || isFinished);
+  document.getElementById('btn-arena-analyze').classList.toggle('hidden', !isFinished || app.movesUci.length === 0);
+  document.getElementById('btn-resign').classList.toggle('hidden', isFinished);
+  document.getElementById('btn-resign').disabled = (app.gameStatus !== 'active' && app.gameStatus !== 'paused') || (app.playerColor === 'spectator' && app.mode === 'pvp');
+  document.getElementById('btn-resign').textContent = app.mode === 'sf_vs_llm' ? 'Hủy trận' : 'Đầu hàng';
+  document.getElementById('btn-offer-draw').disabled = app.gameStatus !== 'active' || app.playerColor === 'spectator';
+
+  updateTopbarNavigation();
+
+  renderMovesTable();
+  renderClocks();
+  renderHintArrowsAndCards();
+}
+
+function renderMovesTable() {
+  const tbody = document.getElementById('arena-moves-body');
+  tbody.innerHTML = '';
+  const total = app.movesSan.length;
+
+  if (total === 0) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td colspan="3" class="moves-empty-cell">Chưa có nước đi nào</td>';
+    tbody.appendChild(tr);
+  }
+  for (let i = 0; i < total; i += 2) {
+    const tr = document.createElement('tr');
+    const moveNum = Math.floor(i / 2) + 1;
+    const tdNum = document.createElement('td');
+    tdNum.className = 'move-num';
+    tdNum.textContent = `${moveNum}.`;
+    tr.appendChild(tdNum);
+
+    const makeCell = (san, plyNum) => {
+      const td = document.createElement('td');
+      if (san) {
+        const btn = document.createElement('button');
+        btn.className = 'move-cell-btn';
+        if (app.viewedPly === plyNum) btn.classList.add('viewing');
+        else if (app.viewedPly === null && plyNum === total) btn.classList.add('latest');
+        btn.textContent = san;
+        btn.addEventListener('click', () => {
+          app.viewedPly = (plyNum >= total || app.viewedPly === plyNum) ? null : plyNum;
+          syncBoardAndHUD();
+        });
+        td.appendChild(btn);
+      }
+      return td;
+    };
+
+    tr.appendChild(makeCell(app.movesSan[i], i + 1));
+    tr.appendChild(makeCell(app.movesSan[i + 1], i + 2));
+    tbody.appendChild(tr);
+  }
+
+  const plyBadge = document.getElementById('arena-ply-count');
+  if (app.viewedPly !== null) {
+    plyBadge.textContent = `Xem nước ${app.viewedPly}/${total}`;
+    plyBadge.style.color = 'var(--amber)';
+  } else {
+    plyBadge.textContent = `${total} nước`;
+    plyBadge.style.color = '';
+  }
+
+  if (app.viewedPly === null) {
+    const wrap = document.getElementById('arena-moves-wrap');
+    wrap.scrollTop = wrap.scrollHeight;
+  }
+}
+
+function renderClocks() {
+  const topColor = app.orientation === 'white' ? 'black' : 'white';
+  const bottomColor = app.orientation;
+  const turnColor = app.chess.turn() === 'w' ? 'white' : 'black';
+  const running = app.gameStatus === 'active' && (app.mode === 'pvp' || app.movesUci.length >= 1) && app.mode !== 'sf_vs_llm';
+
+  const setClockEl = (id, color) => {
+    const el = document.getElementById(id);
+    if (app.mode === 'sf_vs_llm') {
+      el.textContent = 'LAB';
+      el.className = 'clock-box';
+      return;
+    }
+    const val = app.clocks[color];
+    el.textContent = formatClock(val);
+    el.classList.toggle('running', running && turnColor === color);
+    el.classList.toggle('low-time', val <= 20 && val > 0);
+  };
+  setClockEl('top-clock', topColor);
+  setClockEl('bottom-clock', bottomColor);
+}
+
+function startLocalClockLoop() {
+  stopLocalClockLoop();
+  app.lastTickTs = performance.now();
+  app.clockTimer = setInterval(() => {
+    if (app.gameStatus !== 'active' || (app.mode !== 'pvp' && app.movesUci.length < 1) || app.mode === 'sf_vs_llm') {
+      app.lastTickTs = performance.now();
+      return;
+    }
+    const now = performance.now();
+    const dt = (now - app.lastTickTs) / 1000;
+    app.lastTickTs = now;
+    const turnColor = app.chess.turn() === 'w' ? 'white' : 'black';
+    app.clocks[turnColor] = Math.max(0, app.clocks[turnColor] - dt);
+    renderClocks();
+
+    if (app.mode === 'ai' && app.clocks[turnColor] <= 0) {
+      finishLocalMatch(turnColor === 'white' ? '0-1' : '1-0', 'timeout');
+    }
+  }, 200);
+}
+
+function stopLocalClockLoop() {
+  if (app.clockTimer) { clearInterval(app.clockTimer); app.clockTimer = null; }
+}
+
+function stopLabLoop() {
+  app.lab.runId += 1;
+  if (app.lab.timer) { clearTimeout(app.lab.timer); app.lab.timer = null; }
+}
+
+function closeWebSocket() {
+  if (app.ws) { try { app.ws.close(); } catch {} app.ws = null; }
+}
+
+function recordSessionScore(modeKey, result) {
+  if (!app.scores[modeKey]) app.scores[modeKey] = [0, 0];
+  if (result === '1-0') app.scores[modeKey][0] += 1;
+  else if (result === '0-1') app.scores[modeKey][1] += 1;
+  else if (result === '1/2-1/2') {
+    app.scores[modeKey][0] += 0.5;
+    app.scores[modeKey][1] += 0.5;
+  }
+}
+
+// XỬ LÝ NƯỚC ĐI & PHONG CẤP
+function onUserBoardMove(orig, dest) {
+  if (isPromotionMove(app.chess, orig, dest)) {
+    app.pendingPromo = { orig, dest };
+    document.getElementById('promo-overlay').classList.remove('hidden');
+    return;
+  }
+  executePlayerMove(orig, dest, null);
+}
+
+document.querySelectorAll('.promo-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const piece = btn.dataset.piece;
+    document.getElementById('promo-overlay').classList.add('hidden');
+    if (app.pendingPromo) {
+      const { orig, dest } = app.pendingPromo;
+      app.pendingPromo = null;
+      executePlayerMove(orig, dest, piece);
+    }
+  });
+});
+
+function executePlayerMove(orig, dest, promotion) {
+  clearHintsUI();
+  app.viewedPly = null;
+  const uci = `${orig}${dest}${promotion || ''}`;
+
+  if (app.mode === 'pvp') {
+    if (app.ws && app.ws.readyState === WebSocket.OPEN) {
+      app.ws.send(JSON.stringify({ type: 'move', uci }));
+    }
+    return;
+  }
+
+  const mv = app.chess.move({ from: orig, to: dest, promotion: promotion || undefined });
+  if (!mv) { syncBoardAndHUD(); return; }
+  app.movesUci.push(uci);
+  app.movesSan.push(mv.san);
+  app.clocks[app.playerColor] += app.incrementSec;
+  app.lastTickTs = performance.now();
+
+  syncBoardAndHUD();
+
+  const over = checkLocalGameOver();
+  if (over) { finishLocalMatch(over.result, over.termination); return; }
+
+  requestAIMove();
+}
+
+function checkLocalGameOver() {
+  if (app.chess.isCheckmate()) return { result: app.chess.turn() === 'w' ? '0-1' : '1-0', termination: 'checkmate' };
+  if (app.chess.isStalemate()) return { result: '1/2-1/2', termination: 'stalemate' };
+  if (app.chess.isThreefoldRepetition()) return { result: '1/2-1/2', termination: 'threefold_repetition' };
+  if (app.chess.isInsufficientMaterial()) return { result: '1/2-1/2', termination: 'insufficient_material' };
+  if (app.chess.isDraw() || app.chess.isGameOver()) return { result: '1/2-1/2', termination: 'fifty_moves' };
+  return null;
+}
+
+// CHẾ ĐỘ 1: ĐẤU VỚI CHESSLLM
+function startAIGame() {
+  closeWebSocket();
+  stopLabLoop();
+  stopLocalClockLoop();
+  clearHintsUI(true);
+  hideAlertBanner();
+  document.getElementById('pvp-invite-banner').classList.add('hidden');
+  document.getElementById('gameover-modal').classList.add('hidden');
+
+  const diffObj = app.meta.difficulties.find((d) => d.id === app.lobby.aiDifficulty) || { id: 'club', label: 'Club' };
+  const tcObj = app.meta.time_controls.find((t) => t.id === app.lobby.aiTimeControl) || { id: 'blitz', label: 'Blitz 3+2', initial_sec: 180, increment_sec: 2 };
+
+  let pColor = app.lobby.aiColor;
+  if (pColor === 'random') pColor = Math.random() < 0.5 ? 'white' : 'black';
+
+  app.mode = 'ai';
+  app.chess = new Chess();
+  app.movesUci = [];
+  app.movesSan = [];
+  app.viewedPly = null;
+  app.playerColor = pColor;
+  app.orientation = pColor;
+  app.aiDifficulty = diffObj.id;
+  app.aiDifficultyLabel = diffObj.label;
+  app.aiHintsEnabled = document.getElementById('ai-hint-enabled').checked;
+  app.timeControlId = tcObj.id;
+  app.timeControlLabel = tcObj.label;
+  app.initialSec = tcObj.initial_sec;
+  app.incrementSec = tcObj.increment_sec || 0;
+  app.clocks = { white: app.initialSec, black: app.initialSec };
+  app.aiThinking = false;
+  app.gameStatus = 'active';
+  app.lastSavedGameId = null;
+
+  document.getElementById('arena-mode-badge').textContent = `Người vs ChessLLM (${diffObj.label})`;
+  document.getElementById('arena-tc-badge').textContent = tcObj.label;
+
+  switchView('arena');
+  syncBoardAndHUD();
+  startLocalClockLoop();
+
+  if (app.playerColor === 'black') requestAIMove();
+}
+
+async function requestAIMove() {
+  if (app.gameStatus !== 'active' || app.mode !== 'ai') return;
+  app.aiThinking = true;
+  syncBoardAndHUD();
+
+  try {
+    const resp = await fetch('/api/ai-move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moves: app.movesUci, difficulty: app.aiDifficulty }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'AI không phản hồi.');
+    if (app.gameStatus !== 'active' || app.mode !== 'ai') return;
+
+    const uci = data.uci || '';
+    if (uci.length >= 4) {
+      const mv = app.chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      if (mv) {
+        const aiColor = app.playerColor === 'white' ? 'black' : 'white';
+        app.movesUci.push(uci);
+        app.movesSan.push(mv.san);
+        app.viewedPly = null;
+        app.clocks[aiColor] += app.incrementSec;
+        app.lastTickTs = performance.now();
+      }
+    }
+
+    app.aiThinking = false;
+    syncBoardAndHUD();
+
+    if (data.game_over) {
+      finishLocalMatch(data.result || '1/2-1/2', data.termination || 'threefold_repetition');
+      return;
+    }
+    const over = checkLocalGameOver();
+    if (over) {
+      finishLocalMatch(over.result, over.termination);
+      return;
+    }
+
+    if (app.hintsActive) scheduleHintCountdown();
+  } catch (err) {
+    app.aiThinking = false;
+    syncBoardAndHUD();
+    showToast(`Lỗi AI: ${err.message}`);
+  }
+}
+
+async function finishLocalMatch(result, termination) {
+  if (app.gameStatus === 'finished') return;
+  app.gameStatus = 'finished';
+  app.aiThinking = false;
+  app.lastResult = result;
+  app.lastTermination = termination;
+  stopLocalClockLoop();
+  stopLabLoop();
+  stopHintCountdown();
+  recordSessionScore(app.mode, result);
+  syncBoardAndHUD();
+
+  document.getElementById('resign-confirm-modal')?.classList.add('hidden');
+  const names = getSideNames();
+  if (app.movesUci.length > 0) {
+    try {
+      const resp = await fetch('/api/games', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: app.mode,
+          white_name: names.white,
+          black_name: names.black,
+          difficulty: app.mode === 'sf_vs_llm' ? app.lab.llmDifficulty : app.aiDifficulty,
+          time_control: app.timeControlId,
+          result,
+          termination,
+          moves: app.movesUci,
+        }),
+      });
+      const saved = await resp.json();
+      if (resp.ok && saved.id) {
+        app.lastSavedGameId = saved.id;
+        loadRecentGames();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  openGameOverModal(result, termination);
+}
+
+// GỢI Ý TOP-3 MẠNH NGANG ĐỘ KHÓ MÁY
+async function fetchHintsNow(runId) {
+  if (!isPlayerTurnAI() || !app.hintsActive) return;
+  app.hintFetching = true;
+  renderHintArrowsAndCards();
+  try {
+    const resp = await fetch('/api/hint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        moves: app.movesUci,
+        difficulty: app.aiDifficulty,
+        top_k: 3,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'Không lấy được gợi ý.');
+    if (runId !== app.hintRunId || !app.hintsActive || !isPlayerTurnAI()) return;
+    app.hintFetching = false;
+    app.currentHints = data.hints || [];
+    app.selectedHintIdx = null;
+    renderHintArrowsAndCards();
+  } catch (err) {
+    app.hintFetching = false;
+    renderHintArrowsAndCards();
+    showToast(`Lỗi gợi ý: ${err.message}`);
+  }
+}
+
+// CHẾ ĐỘ ẨN: LAB CHESSLLM VS STOCKFISH
+function startLabMatch() {
+  closeWebSocket();
+  stopLocalClockLoop();
+  stopLabLoop();
+  clearHintsUI(true);
+  hideAlertBanner();
+  document.getElementById('pvp-invite-banner').classList.add('hidden');
+  document.getElementById('gameover-modal').classList.add('hidden');
+  document.getElementById('lab-modal').classList.add('hidden');
+
+  const llmDiff = document.getElementById('lab-llm-tier').value || 'gm';
+  const diffObj = app.meta.difficulties.find((d) => d.id === llmDiff) || { id: 'gm', label: 'GM' };
+  const sfElo = Number(document.getElementById('lab-sf-elo').value) || 1800;
+  let llmColor = document.getElementById('lab-llm-color').value || 'white';
+  if (llmColor === 'random') llmColor = Math.random() < 0.5 ? 'white' : 'black';
+  const delayMs = Number(document.getElementById('lab-delay-ms').value) || 650;
+
+  app.mode = 'sf_vs_llm';
+  app.lab = {
+    llmDifficulty: diffObj.id,
+    llmLabel: diffObj.label,
+    llmColor,
+    sfElo,
+    delayMs,
+    timer: null,
+    runId: app.lab.runId + 1,
+  };
+  app.chess = new Chess();
+  app.movesUci = [];
+  app.movesSan = [];
+  app.viewedPly = null;
+  app.playerColor = 'spectator';
+  app.orientation = llmColor;
+  app.timeControlId = 'blitz';
+  app.timeControlLabel = `SF ${sfElo}`;
+  app.aiThinking = false;
+  app.gameStatus = 'active';
+  app.lastSavedGameId = null;
+
+  document.getElementById('arena-mode-badge').textContent = `ChessLLM (${diffObj.label}) vs Stockfish ${sfElo}`;
+  document.getElementById('arena-tc-badge').textContent = 'Máy vs Máy';
+
+  switchView('arena');
+  syncBoardAndHUD();
+  stepLabMatch(app.lab.runId);
+}
+
+async function stepLabMatch(runId) {
+  if (runId !== app.lab.runId || app.mode !== 'sf_vs_llm' || app.gameStatus !== 'active') return;
+  const turnColor = app.chess.turn() === 'w' ? 'white' : 'black';
+  const isLlmTurn = turnColor === app.lab.llmColor;
+
+  app.aiThinking = true;
+  syncBoardAndHUD();
+
+  try {
+    const endpoint = isLlmTurn ? '/api/ai-move' : '/api/stockfish-move';
+    const payload = isLlmTurn
+      ? { moves: app.movesUci, difficulty: app.lab.llmDifficulty }
+      : { moves: app.movesUci, elo: app.lab.sfElo, time_limit: 0.05 };
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'Engine lỗi.');
+    if (runId !== app.lab.runId || app.gameStatus !== 'active') return;
+
+    const uci = data.uci || '';
+    if (uci.length >= 4) {
+      const mv = app.chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      if (mv) {
+        app.movesUci.push(uci);
+        app.movesSan.push(mv.san);
+      }
+    }
+
+    app.aiThinking = false;
+    syncBoardAndHUD();
+
+    if (data.game_over) {
+      finishLocalMatch(data.result || '1/2-1/2', data.termination || 'threefold_repetition');
+      return;
+    }
+    const over = checkLocalGameOver();
+    if (over) {
+      finishLocalMatch(over.result, over.termination);
+      return;
+    }
+
+    app.lab.timer = setTimeout(() => stepLabMatch(runId), app.lab.delayMs);
+  } catch (err) {
+    app.aiThinking = false;
+    app.gameStatus = 'paused';
+    syncBoardAndHUD();
+    showToast(`Lab tạm dừng: ${err.message}`);
+  }
+}
+
+// CHẾ ĐỘ 2: PHÒNG PVP WEBSOCKET
+async function createPvPRoom() {
+  const creatorName = document.getElementById('pvp-player-name').value.trim() || 'Người chơi 1';
+  try {
+    const resp = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        time_control: app.lobby.pvpTimeControl,
+        creator_color: app.lobby.pvpColor,
+        creator_name: creatorName,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'Tạo phòng thất bại.');
+
+    sessionStorage.setItem(`chessllm_token_${data.room_id}`, data.player_token);
+    history.pushState({}, '', `/room/${data.room_id}`);
+    connectPvPRoom(data.room_id, data.player_token, creatorName);
+  } catch (err) {
+    showToast(`Lỗi tạo phòng: ${err.message}`);
+  }
+}
+
+function connectPvPRoom(roomId, token = null, name = '') {
+  closeWebSocket();
+  stopLabLoop();
+  stopLocalClockLoop();
+  clearHintsUI(true);
+  hideAlertBanner();
+  document.getElementById('gameover-modal').classList.add('hidden');
+
+  const code = roomId.trim().toUpperCase();
+  const savedToken = token || sessionStorage.getItem(`chessllm_token_${code}`) || '';
+  const displayName = name || document.getElementById('pvp-player-name').value.trim() || 'Người chơi';
+
+  app.mode = 'pvp';
+  app.roomId = code;
+  app.chess = new Chess();
+  app.movesUci = [];
+  app.movesSan = [];
+  app.viewedPly = null;
+  app.gameStatus = 'waiting';
+  app.lastSavedGameId = null;
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const qs = new URLSearchParams();
+  if (savedToken) qs.set('token', savedToken);
+  if (displayName) qs.set('name', displayName);
+  const wsUrl = `${proto}//${location.host}/ws/room/${code}?${qs.toString()}`;
+
+  switchView('arena');
+  document.getElementById('arena-mode-badge').textContent = `PvP · Phòng #${code}`;
+
+  const inviteUrl = `${location.origin}/room/${code}`;
+  document.getElementById('invite-room-code').textContent = code;
+  document.getElementById('invite-room-url').textContent = inviteUrl;
+  document.getElementById('pvp-invite-banner').classList.remove('hidden');
+
+  const ws = new WebSocket(wsUrl);
+  app.ws = ws;
+
+  ws.onmessage = (ev) => handlePvPMessage(JSON.parse(ev.data));
+  ws.onclose = (ev) => {
+    if (ev.code === 4004) { showToast(`Không tìm thấy phòng ${code}.`); switchView('lobby'); }
+  };
+  ws.onerror = () => showToast('Mất kết nối WebSocket tới phòng đấu.');
+}
+
+function applyRoomSnapshot(st) {
+  app.gameStatus = st.status;
+  app.timeControlId = st.time_control;
+  app.timeControlLabel = st.time_control_label || st.time_control;
+  document.getElementById('arena-tc-badge').textContent = app.timeControlLabel;
+
+  app.chess = new Chess();
+  for (const uci of st.moves_uci || []) {
+    app.chess.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.length > 4 ? uci[4] : undefined,
+    });
+  }
+  app.movesUci = st.moves_uci || [];
+  app.movesSan = st.moves_san || [];
+  app.clocks = { white: st.clocks?.white ?? 180, black: st.clocks?.black ?? 180 };
+  app.pvpPlayers = st.players || app.pvpPlayers;
+  app.lastTickTs = performance.now();
+
+  document.getElementById('pvp-invite-banner').classList.toggle('hidden', st.status !== 'waiting');
+  if (st.status === 'active') startLocalClockLoop();
+  else stopLocalClockLoop();
+
+  updatePvPReadyModal();
+  syncBoardAndHUD();
+}
+
+function updatePvPReadyModal() {
+  const modal = document.getElementById('pvp-ready-modal');
+  if (!modal) return;
+  if (app.mode !== 'pvp' || app.gameStatus !== 'ready_check') {
+    modal.classList.add('hidden');
+    return;
+  }
+  const w = app.pvpPlayers.white || {};
+  const b = app.pvpPlayers.black || {};
+  document.getElementById('pvp-ready-subtitle').textContent = `Phòng #${app.roomId || '------'} · ${app.timeControlLabel || ''}`;
+  document.getElementById('pvp-ready-white-name').textContent = w.name || 'Người chơi 1';
+  document.getElementById('pvp-ready-black-name').textContent = b.name || 'Người chơi 2';
+
+  const wPill = document.getElementById('pvp-ready-white-status');
+  const bPill = document.getElementById('pvp-ready-black-status');
+  wPill.textContent = w.ready ? 'Đã sẵn sàng' : (w.connected ? 'Chờ xác nhận' : 'Mất kết nối');
+  bPill.textContent = b.ready ? 'Đã sẵn sàng' : (b.connected ? 'Chờ xác nhận' : 'Mất kết nối');
+  wPill.classList.toggle('is-ready', Boolean(w.ready));
+  bPill.classList.toggle('is-ready', Boolean(b.ready));
+  document.getElementById('pvp-ready-white-box').classList.toggle('is-ready', Boolean(w.ready));
+  document.getElementById('pvp-ready-black-box').classList.toggle('is-ready', Boolean(b.ready));
+
+  const readyBtn = document.getElementById('btn-pvp-ready');
+  const actionsWrap = document.getElementById('pvp-ready-actions');
+  const hintEl = document.getElementById('pvp-ready-hint');
+
+  if (app.playerColor === 'spectator') {
+    actionsWrap.classList.add('hidden');
+    hintEl.textContent = 'Đang chờ hai người chơi xác nhận Sẵn sàng để bắt đầu ván đấu.';
+  } else {
+    actionsWrap.classList.remove('hidden');
+    const myReady = Boolean(app.pvpPlayers[app.playerColor]?.ready);
+    readyBtn.disabled = myReady;
+    readyBtn.textContent = myReady ? 'Đã sẵn sàng · Chờ đối thủ...' : 'Sẵn sàng';
+    hintEl.textContent = 'Đồng hồ sẽ bắt đầu tính giờ ngay khi cả hai bấm Sẵn sàng.';
+  }
+
+  modal.classList.remove('hidden');
+}
+
+function handlePvPMessage(msg) {
+  if (msg.type === 'joined') {
+    app.playerColor = msg.role;
+    app.orientation = msg.role === 'black' ? 'black' : 'white';
+    if (msg.player_token) {
+      app.playerToken = msg.player_token;
+      sessionStorage.setItem(`chessllm_token_${app.roomId}`, msg.player_token);
+    }
+    if (msg.state) applyRoomSnapshot(msg.state);
+    showToast(msg.role === 'spectator' ? 'Đang xem với tư cách khán giả.' : `Vào phòng với quân ${msg.role === 'white' ? 'Trắng' : 'Đen'}!`);
+  } else if (msg.type === 'state') {
+    applyRoomSnapshot(msg);
+  } else if (msg.type === 'clock') {
+    if (msg.clocks) {
+      app.clocks = {
+        white: msg.clocks.white ?? app.clocks.white,
+        black: msg.clocks.black ?? app.clocks.black,
+      };
+      app.lastTickTs = performance.now();
+      renderClocks();
+    }
+  } else if (msg.type === 'match_started') {
+    if (msg.state) applyRoomSnapshot(msg.state);
+    showToast('Cả hai đã sẵn sàng — Ván đấu bắt đầu!');
+  } else if (msg.type === 'ready_cancelled') {
+    if (msg.state) applyRoomSnapshot(msg.state);
+    showToast('Đối thủ đã rời phòng. Đang chờ người chơi mới.');
+  } else if (msg.type === 'move_applied') {
+    app.viewedPly = null;
+    if (msg.state) applyRoomSnapshot(msg.state);
+    hideAlertBanner();
+  } else if (msg.type === 'draw_offered') {
+    if (msg.from !== app.playerColor && app.playerColor !== 'spectator') {
+      showAlertBanner('Đối thủ đề nghị hòa.', true);
+    } else {
+      showToast('Đã gửi lời cầu hòa.');
+    }
+  } else if (msg.type === 'draw_declined') {
+    hideAlertBanner();
+    showToast('Lời cầu hòa bị từ chối.');
+  } else if (msg.type === 'opponent_disconnected') {
+    if (app.pvpPlayers[msg.color]) app.pvpPlayers[msg.color].connected = false;
+    syncBoardAndHUD();
+    showAlertBanner(`Đối thủ mất kết nối (xử thua sau ${msg.grace_sec || 30}s).`, false);
+  } else if (msg.type === 'opponent_reconnected') {
+    if (app.pvpPlayers[msg.color]) app.pvpPlayers[msg.color].connected = true;
+    syncBoardAndHUD();
+    hideAlertBanner();
+    showToast('Đối thủ đã kết nối lại!');
+  } else if (msg.type === 'game_over') {
+    document.getElementById('resign-confirm-modal')?.classList.add('hidden');
+    if (msg.state) applyRoomSnapshot(msg.state);
+    app.lastResult = msg.result;
+    app.lastTermination = msg.termination;
+    app.lastSavedGameId = msg.saved_game_id || null;
+    recordSessionScore('pvp', msg.result);
+    syncBoardAndHUD();
+    hideAlertBanner();
+    loadRecentGames();
+    openGameOverModal(msg.result, msg.termination);
+  } else if (msg.type === 'error') {
+    showToast(msg.message || 'Thao tác không hợp lệ.');
+    syncBoardAndHUD();
+  }
+}
+
+// ALERT, MODAL & TẠM DỪNG
+function showAlertBanner(text, withDrawButtons) {
+  document.getElementById('arena-alert-text').textContent = text;
+  document.getElementById('draw-offer-actions').classList.toggle('hidden', !withDrawButtons);
+  document.getElementById('arena-alert-banner').classList.remove('hidden');
+}
+
+function hideAlertBanner() {
+  document.getElementById('arena-alert-banner').classList.add('hidden');
+}
+
+function openGameOverModal(result, termination) {
+  document.getElementById('modal-result-score').textContent = result.replace('-', ' - ');
+  document.getElementById('modal-result-title').textContent = TERMINATION_VI[termination] || 'Kết thúc ván đấu';
+  let desc = 'Ván đấu khép lại với tỷ số hòa.';
+  if (result === '1-0') desc = 'Quân Trắng giành chiến thắng.';
+  else if (result === '0-1') desc = 'Quân Đen giành chiến thắng.';
+  document.getElementById('modal-result-desc').textContent = desc;
+  document.getElementById('btn-modal-rematch').classList.toggle('hidden', app.mode === 'pvp');
+  document.getElementById('gameover-modal').classList.remove('hidden');
+}
+
+function togglePause() {
+  if (app.mode === 'pvp') return;
+  if (app.gameStatus === 'active') {
+    app.gameStatus = 'paused';
+    if (app.mode === 'sf_vs_llm') stopLabLoop();
+    syncBoardAndHUD();
+  } else if (app.gameStatus === 'paused') {
+    app.gameStatus = 'active';
+    app.lastTickTs = performance.now();
+    syncBoardAndHUD();
+    if (app.mode === 'sf_vs_llm') {
+      app.lab.runId += 1;
+      stepLabMatch(app.lab.runId);
+    } else if (app.mode === 'ai') {
+      const turnColor = app.chess.turn() === 'w' ? 'white' : 'black';
+      if (turnColor !== app.playerColor) requestAIMove();
+    }
+  }
+}
+
+function doUndo() {
+  if (app.mode !== 'ai' || app.aiThinking || (app.gameStatus !== 'active' && app.gameStatus !== 'paused')) return;
+  if (app.movesUci.length === 0) { showToast('Chưa có nước để hoàn tác.'); return; }
+  const steps = app.movesUci.length >= 2 ? 2 : 1;
+  for (let i = 0; i < steps; i++) app.chess.undo();
+  app.movesUci.splice(-steps, steps);
+  app.movesSan.splice(-steps, steps);
+  app.viewedPly = null;
+  clearHintsUI(false);
+  syncBoardAndHUD();
+  if (app.hintsActive) scheduleHintCountdown();
+}
+
+let labAutoPausedForConfirm = false;
+
+function closeResignConfirmModal(resumeIfAutoPaused = true) {
+  const modal = document.getElementById('resign-confirm-modal');
+  if (modal) modal.classList.add('hidden');
+  if (resumeIfAutoPaused && labAutoPausedForConfirm) {
+    labAutoPausedForConfirm = false;
+    if (app.mode === 'sf_vs_llm' && app.gameStatus === 'paused') {
+      app.gameStatus = 'active';
+      syncBoardAndHUD();
+      app.lab.runId += 1;
+      stepLabMatch(app.lab.runId);
+    }
+  } else if (!resumeIfAutoPaused) {
+    labAutoPausedForConfirm = false;
+  }
+}
+
+function requestResignOrStop() {
+  if (app.gameStatus !== 'active' && app.gameStatus !== 'paused') return;
+  if (app.mode === 'pvp' && app.playerColor === 'spectator') return;
+  const isLab = app.mode === 'sf_vs_llm';
+  if (isLab && app.gameStatus === 'active') {
+    labAutoPausedForConfirm = true;
+    app.gameStatus = 'paused';
+    stopLabLoop();
+    syncBoardAndHUD();
+  } else {
+    labAutoPausedForConfirm = false;
+  }
+  document.getElementById('resign-confirm-title').textContent = isLab ? 'Hủy trận đấu máy?' : 'Xác nhận đầu hàng?';
+  document.getElementById('resign-confirm-desc').textContent = isLab
+    ? 'Trận đấu giữa ChessLLM và Stockfish sẽ kết thúc ngay.'
+    : 'Bạn sẽ chịu thua ván đấu này ngay lập tức.';
+  document.getElementById('btn-cancel-resign').textContent = isLab ? 'Tiếp tục' : 'Hủy';
+  document.getElementById('btn-confirm-resign').textContent = isLab ? 'Hủy trận' : 'Đầu hàng';
+  document.getElementById('resign-confirm-modal').classList.remove('hidden');
+}
+
+function executeResignOrStop() {
+  closeResignConfirmModal(false);
+  if (app.gameStatus !== 'active' && app.gameStatus !== 'paused') return;
+  if (app.mode === 'sf_vs_llm') {
+    stopLabLoop();
+    finishLocalMatch('1/2-1/2', 'resign');
+  } else if (app.mode === 'ai') {
+    finishLocalMatch(app.playerColor === 'white' ? '0-1' : '1-0', 'resign');
+  } else if (app.ws && app.ws.readyState === WebSocket.OPEN) {
+    app.ws.send(JSON.stringify({ type: 'resign' }));
+  }
+}
+
+// GẮN SỰ KIỆN GIAO DIỆN & PHÍM TẮT
+document.getElementById('btn-back-lobby').addEventListener('click', goHomeToLobby);
+
+document.getElementById('btn-arena-analyze').addEventListener('click', () => {
+  const names = getSideNames();
+  reviewModule.analyzePayload({
+    moves: app.movesUci,
+    gameId: app.lastSavedGameId,
+    orientation: app.orientation,
+    headers: { White: names.white, Black: names.black, Result: app.lastResult || '*' },
+  });
+});
+
+// Click logo 5 lần liên tiếp ở Sảnh chờ để mở Lab ẩn ChessLLM vs Stockfish
+let logoClicks = 0;
+let logoTimer = null;
+document.getElementById('brand-home').addEventListener('click', () => {
+  const inArenaActive = document.getElementById('view-arena').classList.contains('active')
+    && (app.gameStatus === 'active' || app.gameStatus === 'paused');
+  if (inArenaActive) return; // Không thoát ngang khi đang thi đấu
+
+  logoClicks += 1;
+  clearTimeout(logoTimer);
+  if (logoClicks >= 5) {
+    logoClicks = 0;
+    document.getElementById('lab-modal').classList.remove('hidden');
+    return;
+  }
+  logoTimer = setTimeout(() => { logoClicks = 0; }, 1200);
+  if (!document.getElementById('view-lobby').classList.contains('active')) {
+    goHomeToLobby();
+  }
+});
+
+document.getElementById('btn-help-toggle').addEventListener('click', () => {
+  document.getElementById('help-modal').classList.toggle('hidden');
+});
+document.getElementById('btn-close-help').addEventListener('click', () => {
+  document.getElementById('help-modal').classList.add('hidden');
+});
+
+// Lab modal events
+document.getElementById('btn-close-lab').addEventListener('click', () => {
+  document.getElementById('lab-modal').classList.add('hidden');
+});
+document.getElementById('btn-start-lab').addEventListener('click', startLabMatch);
+
+const bindSegGroup = (id, key) => {
+  const el = document.getElementById(id);
+  el.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      app.lobby[key] = btn.dataset.value;
+      el.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+};
+bindSegGroup('ai-color-group', 'aiColor');
+bindSegGroup('pvp-color-group', 'pvpColor');
+
+document.getElementById('btn-start-ai').addEventListener('click', startAIGame);
+document.getElementById('btn-create-room').addEventListener('click', createPvPRoom);
+document.getElementById('btn-join-room').addEventListener('click', () => {
+  const code = document.getElementById('join-room-code').value.trim().toUpperCase();
+  if (code.length < 4) { showToast('Nhập mã phòng hợp lệ (6 ký tự).'); return; }
+  history.pushState({}, '', `/room/${code}`);
+  connectPvPRoom(code);
+});
+
+const pgnFileInput = document.getElementById('free-pgn-file');
+document.getElementById('btn-upload-pgn').addEventListener('click', () => {
+  pgnFileInput.value = '';
+  pgnFileInput.click();
+});
+pgnFileInput.addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const ta = document.getElementById('free-analyze-input');
+    ta.value = text.trim();
+    ta.readOnly = true;
+    ta.classList.add('is-locked');
+    const chip = document.getElementById('free-pgn-chip');
+    const nameEl = document.getElementById('free-pgn-filename');
+    if (nameEl) nameEl.textContent = file.name;
+    if (chip) chip.classList.remove('hidden');
+    showToast(`Đã nạp file "${file.name}".`);
+  } catch {
+    showToast('Không đọc được file biên bản.');
+  }
+});
+
+document.getElementById('btn-clear-pgn-file').addEventListener('click', () => {
+  const ta = document.getElementById('free-analyze-input');
+  ta.value = '';
+  ta.readOnly = false;
+  ta.classList.remove('is-locked');
+  pgnFileInput.value = '';
+  const nameEl = document.getElementById('free-pgn-filename');
+  if (nameEl) nameEl.textContent = '';
+  document.getElementById('free-pgn-chip').classList.add('hidden');
+});
+
+document.getElementById('btn-free-analyze').addEventListener('click', () => {
+  const raw = document.getElementById('free-analyze-input').value.trim();
+  if (!raw) { showToast('Dán chuỗi PGN hoặc danh sách nước UCI.'); return; }
+  const tokens = raw.split(/\s+/);
+  const looksLikeUci = tokens.every((t) => /^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(t));
+  if (looksLikeUci) reviewModule.analyzePayload({ moves: tokens.map((t) => t.toLowerCase()) });
+  else reviewModule.analyzePayload({ pgn: raw });
+});
+
+document.getElementById('btn-refresh-games').addEventListener('click', loadRecentGames);
+
+// Arena controls
+document.getElementById('btn-copy-invite').addEventListener('click', async () => {
+  const url = document.getElementById('invite-room-url').textContent;
+  try { await navigator.clipboard.writeText(url); showToast('Đã copy link mời!'); }
+  catch { showToast(`Link: ${url}`); }
+});
+
+document.getElementById('btn-pause').addEventListener('click', togglePause);
+document.getElementById('btn-hint').addEventListener('click', toggleHintsMode);
+document.getElementById('btn-undo').addEventListener('click', doUndo);
+document.getElementById('btn-offer-draw').addEventListener('click', () => {
+  if (app.ws && app.ws.readyState === WebSocket.OPEN) app.ws.send(JSON.stringify({ type: 'offer_draw' }));
+});
+document.getElementById('btn-accept-draw').addEventListener('click', () => {
+  if (app.ws && app.ws.readyState === WebSocket.OPEN) app.ws.send(JSON.stringify({ type: 'accept_draw' }));
+});
+document.getElementById('btn-decline-draw').addEventListener('click', () => {
+  if (app.ws && app.ws.readyState === WebSocket.OPEN) app.ws.send(JSON.stringify({ type: 'decline_draw' }));
+  hideAlertBanner();
+});
+document.getElementById('btn-resign').addEventListener('click', requestResignOrStop);
+document.getElementById('btn-cancel-resign').addEventListener('click', () => {
+  closeResignConfirmModal(true);
+});
+document.getElementById('btn-confirm-resign').addEventListener('click', executeResignOrStop);
+
+// PvP Ready Check Modal buttons
+document.getElementById('btn-pvp-ready').addEventListener('click', () => {
+  if (app.ws && app.ws.readyState === WebSocket.OPEN) {
+    app.ws.send(JSON.stringify({ type: 'ready' }));
+  }
+});
+document.getElementById('btn-pvp-leave-ready').addEventListener('click', () => {
+  if (app.ws && app.ws.readyState === WebSocket.OPEN) {
+    try { app.ws.send(JSON.stringify({ type: 'cancel_ready' })); } catch {}
+  }
+  if (app.roomId) sessionStorage.removeItem(`chessllm_token_${app.roomId}`);
+  goHomeToLobby();
+});
+document.getElementById('btn-new-match').addEventListener('click', () => {
+  if (app.mode === 'ai') startAIGame();
+  else if (app.mode === 'sf_vs_llm') document.getElementById('lab-modal').classList.remove('hidden');
+  else {
+    if (location.pathname.startsWith('/room/')) history.pushState({}, '', '/');
+    switchView('lobby');
+  }
+});
+
+// Game Over modal
+document.getElementById('btn-modal-analyze').addEventListener('click', () => {
+  document.getElementById('gameover-modal').classList.add('hidden');
+  const names = getSideNames();
+  reviewModule.analyzePayload({
+    moves: app.movesUci,
+    gameId: app.lastSavedGameId,
+    orientation: app.orientation,
+    headers: { White: names.white, Black: names.black, Result: app.lastResult || '*' },
+  });
+});
+document.getElementById('btn-modal-rematch').addEventListener('click', () => {
+  document.getElementById('gameover-modal').classList.add('hidden');
+  if (app.mode === 'sf_vs_llm') startLabMatch();
+  else startAIGame();
+});
+document.getElementById('btn-modal-lobby').addEventListener('click', () => {
+  document.getElementById('gameover-modal').classList.add('hidden');
+  if (location.pathname.startsWith('/room/')) history.pushState({}, '', '/');
+  switchView('lobby');
+});
+
+// Phím tắt toàn cục kế thừa Desktop App + Ctrl+Shift+S mở Lab ẩn
+window.addEventListener('keydown', (ev) => {
+  if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 's') {
+    ev.preventDefault();
+    const inArenaActive = document.getElementById('view-arena').classList.contains('active')
+      && (app.gameStatus === 'active' || app.gameStatus === 'paused');
+    if (inArenaActive) {
+      showToast('Hãy kết thúc ván hiện tại trước khi mở Lab.');
+      return;
+    }
+    document.getElementById('lab-modal').classList.toggle('hidden');
+    return;
+  }
+  if (ev.key === 'Escape') {
+    document.getElementById('help-modal').classList.add('hidden');
+    document.getElementById('lab-modal').classList.add('hidden');
+    closeResignConfirmModal(true);
+    return;
+  }
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+
+  const arenaActive = document.getElementById('view-arena').classList.contains('active');
+  if (!arenaActive) return;
+
+  const k = ev.key.toLowerCase();
+  if (ev.code === 'Space') { ev.preventDefault(); togglePause(); }
+  else if (k === 'f') { toggleHintsMode(); }
+  else if (k === 'z') { doUndo(); }
+  else if (k === 'g') { requestResignOrStop(); }
+  else if (k === 'r' && app.mode === 'ai') { startAIGame(); }
+  else if (ev.key === 'ArrowLeft' && app.movesUci.length > 0) {
+    ev.preventDefault();
+    const cur = app.viewedPly === null ? app.movesUci.length : app.viewedPly;
+    app.viewedPly = Math.max(0, cur - 1);
+    syncBoardAndHUD();
+  } else if (ev.key === 'ArrowRight' && app.viewedPly !== null) {
+    ev.preventDefault();
+    const next = app.viewedPly + 1;
+    app.viewedPly = next >= app.movesUci.length ? null : next;
+    syncBoardAndHUD();
+  }
+});
+
+// KHỞI ĐỘNG
+(async function bootstrap() {
+  await loadMeta();
+  await loadRecentGames();
+  const m = location.pathname.match(/^\/room\/([A-Za-z0-9]+)/);
+  if (m) connectPvPRoom(m[1]);
+})();

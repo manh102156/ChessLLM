@@ -10,19 +10,16 @@ import chess.engine
 
 from config import Config
 
-
 # Quy đổi điểm Centipawn (góc nhìn Trắng) sang xác suất thắng [0..100] theo đường cong Lichess
 def _cp_to_win_pct(cp: float) -> float:
     clamped = max(-1000.0, min(1000.0, float(cp)))
     return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * clamped)) - 1.0)
-
 
 # Tính độ chính xác nước đi [0..100%] từ mức sụt giảm xác suất thắng
 def _move_accuracy(win_before: float, win_after: float) -> float:
     drop = max(0.0, win_before - win_after)
     acc = 103.1668 * math.exp(-0.04354 * drop) - 3.1669
     return max(0.0, min(100.0, acc))
-
 
 # Phân loại chất lượng nước đi dựa trên Centipawn Loss (CPL)
 def _classify_move(cpl: float, is_engine_best: bool) -> str:
@@ -35,7 +32,6 @@ def _classify_move(cpl: float, is_engine_best: bool) -> str:
     if cpl <= 250.0:
         return "Mistake"
     return "Blunder"
-
 
 # Bộ phân tích ván đấu cuối trận dùng Stockfish chạy nền kết hợp gợi ý của ChessLLM tại các bước sai lầm
 class PostGameAnalyzer:
@@ -211,7 +207,6 @@ class PostGameAnalyzer:
         result["headers"] = dict(game.headers)
         return result
 
-
 def main():
     parser = argparse.ArgumentParser(description="Phân tích ván cờ cuối trận bằng Stockfish + ChessLLM")
     parser.add_argument("--pgn", type=str, required=True, help="Đường dẫn tới file .pgn cần phân tích")
@@ -247,7 +242,6 @@ def main():
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, ensure_ascii=False)
         print(f"Đã lưu báo cáo phân tích tại: {args.out}")
-
 
 if __name__ == "__main__":
     main()

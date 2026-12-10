@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import List, Optional
 
 import chess
+import chess.engine
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from config import Config
@@ -35,13 +36,12 @@ from backend.schemas import (
     HintRequest,
     HintResponse,
     SaveGameRequest,
+    StockfishMoveRequest,
     TIME_CONTROLS,
 )
 
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
-
 
 class AppState:
     engine: Optional[ChessONNXEngine] = None
@@ -50,16 +50,13 @@ class AppState:
     analyze_sem: Optional[asyncio.Semaphore] = None
     stockfish_path: Optional[str] = None
 
-
 STATE = AppState()
-
 
 def _detect_stockfish() -> Optional[str]:
     sf = getattr(Config, "STOCKFISH_PATH", "")
     if sf and os.path.exists(sf):
         return sf
     return shutil.which("stockfish")
-
 
 def _rebuild_board(moves: List[str], fen: Optional[str] = None) -> chess.Board:
     try:
@@ -77,7 +74,6 @@ def _rebuild_board(moves: List[str], fen: Optional[str] = None) -> chess.Board:
         board.push(mv)
     return board
 
-
 def _game_over_info(board: chess.Board):
     if board.is_checkmate():
         winner = "0-1" if board.turn == chess.WHITE else "1-0"
@@ -91,7 +87,6 @@ def _game_over_info(board: chess.Board):
     if board.can_claim_fifty_moves():
         return True, "1/2-1/2", "fifty_move_rule"
     return False, None, None
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -113,7 +108,6 @@ async def lifespan(app: FastAPI):
     )
     yield
 
-
 app = FastAPI(
     title="ChessLLM Web Arena API",
     version="3.0.0",
@@ -129,7 +123,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 @app.get("/api/health")
 async def health_check():
     return {
@@ -139,7 +132,6 @@ async def health_check():
         "stockfish_available": STATE.stockfish_path is not None,
         "active_pvp_rooms": STATE.rooms.active_count() if STATE.rooms else 0,
     }
-
 
 @app.get("/api/meta")
 async def get_arena_metadata():
@@ -152,18 +144,25 @@ async def get_arena_metadata():
         ],
     }
 
-
 @app.post("/api/ai-move", response_model=AIMoveResponse)
 async def api_ai_move(req: AIMoveRequest):
     if STATE.engine is None:
         raise HTTPException(status_code=503, detail="Mô hình ONNX chưa sẵn sàng trên server.")
 
     board = _rebuild_board(req.moves, req.fen)
+    resolved_diff = resolve_difficulty(req.difficulty)
     over, res, term = _game_over_info(board)
     if over:
-        raise HTTPException(status_code=400, detail=f"Ván cờ đã kết thúc ({res} - {term}).")
-
-    resolved_diff = resolve_difficulty(req.difficulty)
+        return AIMoveResponse(
+            uci="",
+            san="",
+            fen=board.fen(),
+            difficulty=resolved_diff,
+            elapsed_ms=0.0,
+            game_over=True,
+            result=res,
+            termination=term,
+        )
     t0 = time.perf_counter()
     move = await asyncio.to_thread(select_tactical_move, board, STATE.engine, resolved_diff)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -186,7 +185,6 @@ async def api_ai_move(req: AIMoveRequest):
         termination=termination,
     )
 
-
 @app.post("/api/hint", response_model=HintResponse)
 async def api_hint(req: HintRequest):
     if STATE.engine is None:
@@ -196,18 +194,84 @@ async def api_hint(req: HintRequest):
     if board.is_game_over():
         return HintResponse(hints=[], elapsed_ms=0.0)
 
+    resolved_diff = resolve_difficulty(req.difficulty)
     t0 = time.perf_counter()
-    raw = await asyncio.to_thread(
-        STATE.engine.get_top_legal_moves, board, req.top_k, req.temperature
-    )
+
+    def _compute_tactical_hints():
+        # Kế thừa cơ chế bản Desktop App: nước #1 dùng đúng độ mạnh Tactical AI của ván đấu
+        best_move = select_tactical_move(board, STATE.engine, resolved_diff)
+        raw_hints = STATE.engine.get_top_legal_moves(
+            board, top_k=max(req.top_k + 1, 4), temperature=req.temperature
+        )
+        if best_move is not None and (not raw_hints or raw_hints[0][0] != best_move.uci()):
+            best_uci = best_move.uci()
+            others = [(u, s, p) for u, s, p in raw_hints if u != best_uci][: req.top_k - 1]
+            p1 = min(0.92, (raw_hints[0][2] if raw_hints else 0.5) + 0.18)
+            scale = (1.0 - p1) / (sum(p for _, _, p in others) or 1.0)
+            merged = [(best_uci, board.san(best_move), p1)] + [
+                (u, s, p * scale) for u, s, p in others
+            ]
+            return merged[: req.top_k]
+        return raw_hints[: req.top_k]
+
+    merged = await asyncio.to_thread(_compute_tactical_hints)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
     hints = [
         HintItem(uci=u, san=s, prob=round(p * 100.0, 1))
-        for u, s, p in raw
+        for u, s, p in merged
     ]
     return HintResponse(hints=hints, elapsed_ms=elapsed_ms)
 
+@app.post("/api/stockfish-move", response_model=AIMoveResponse)
+async def api_stockfish_move(req: StockfishMoveRequest):
+    if not STATE.stockfish_path:
+        raise HTTPException(status_code=503, detail="Không tìm thấy Stockfish trên server.")
+
+    board = _rebuild_board(req.moves, req.fen)
+    over, res, term = _game_over_info(board)
+    if over:
+        return AIMoveResponse(
+            uci="",
+            san="",
+            fen=board.fen(),
+            difficulty=f"stockfish_{req.elo}",
+            elapsed_ms=0.0,
+            game_over=True,
+            result=res,
+            termination=term,
+        )
+
+    def _run_sf():
+        sf = chess.engine.SimpleEngine.popen_uci(STATE.stockfish_path)
+        try:
+            sf.configure({"UCI_LimitStrength": True, "UCI_Elo": int(req.elo)})
+            res_play = sf.play(board, chess.engine.Limit(time=float(req.time_limit)))
+            return res_play.move
+        finally:
+            sf.quit()
+
+    t0 = time.perf_counter()
+    move = await asyncio.to_thread(_run_sf)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    if move is None or move not in board.legal_moves:
+        raise HTTPException(status_code=500, detail="Stockfish không tìm được nước đi hợp lệ.")
+
+    san = board.san(move)
+    board.push(move)
+    game_over, result, termination = _game_over_info(board)
+
+    return AIMoveResponse(
+        uci=move.uci(),
+        san=san,
+        fen=board.fen(),
+        difficulty=f"stockfish_{req.elo}",
+        elapsed_ms=elapsed_ms,
+        game_over=game_over,
+        result=result,
+        termination=termination,
+    )
 
 @app.post("/api/analyze")
 async def api_analyze(req: AnalyzeRequest):
@@ -246,7 +310,6 @@ async def api_analyze(req: AnalyzeRequest):
 
     return {"cached": False, "game_id": req.game_id, **report}
 
-
 @app.post("/api/rooms", response_model=CreateRoomResponse)
 async def api_create_room(req: CreateRoomRequest):
     assert STATE.rooms is not None
@@ -266,7 +329,6 @@ async def api_create_room(req: CreateRoomRequest):
         player_token=room.creator_token,
     )
 
-
 @app.get("/api/rooms/{room_id}")
 async def api_get_room_info(room_id: str):
     assert STATE.rooms is not None
@@ -274,7 +336,6 @@ async def api_get_room_info(room_id: str):
     if room is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy phòng '{room_id}'.")
     return room.snapshot()
-
 
 @app.websocket("/ws/room/{room_id}")
 async def ws_pvp_room(
@@ -302,7 +363,6 @@ async def ws_pvp_room(
     except Exception:
         await room.handle_disconnect(websocket, role)
 
-
 @app.get("/api/games", response_model=List[GameSummary])
 async def api_list_games(
     limit: int = Query(default=50, ge=1, le=200),
@@ -312,7 +372,6 @@ async def api_list_games(
     assert STATE.db is not None
     return await asyncio.to_thread(STATE.db.list_games, limit, offset, mode)
 
-
 @app.get("/api/games/{game_id}", response_model=GameDetail)
 async def api_get_game(game_id: str):
     assert STATE.db is not None
@@ -320,7 +379,6 @@ async def api_get_game(game_id: str):
     if game is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy ván đấu '{game_id}'.")
     return game
-
 
 @app.post("/api/games")
 async def api_save_game(req: SaveGameRequest):
@@ -341,11 +399,34 @@ async def api_save_game(req: SaveGameRequest):
     )
     return {"id": game_id, "status": "saved"}
 
+@app.delete("/api/games/{game_id}")
+async def api_delete_game(game_id: str):
+    assert STATE.db is not None
+
+    def _delete():
+        if hasattr(STATE.db, "delete_game"):
+            return STATE.db.delete_game(game_id)
+        import sqlite3
+        db_path = getattr(STATE.db, "db_path", None)
+        if not db_path:
+            return False
+        with sqlite3.connect(str(db_path)) as conn:
+            cur = conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    deleted = await asyncio.to_thread(_delete)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy ván đấu '{game_id}'.")
+    return {"id": game_id, "status": "deleted"}
 
 # Phục vụ Frontend Web (Phase 4) trên cùng cổng 8000 khi thư mục frontend/ sẵn sàng
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    return Response(status_code=204)
 
 @app.get("/")
 @app.get("/room/{room_id}")

@@ -2,7 +2,6 @@ import os
 import json
 import chess
 
-
 # Lớp bộ mã hóa từ vựng ánh xạ hai chiều giữa ký hiệu nước đi chuẩn UCI và chỉ số Token ID
 class ChessTokenizer:
     # Các token điều khiển đặc biệt trong từ điển cờ vua

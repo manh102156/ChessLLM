@@ -10,7 +10,6 @@ from config import Config
 from ai.engine import ChessLLMEngine, OpponentBot
 from game.tactical_ai import select_tactical_move, is_cpp_search_available
 
-
 def estimate_elo_logistic(ladder_results: list) -> dict:
     if not ladder_results:
         return {"estimated_elo": None, "method": "logistic_mle"}
@@ -36,7 +35,6 @@ def estimate_elo_logistic(ladder_results: list) -> dict:
         "method": "logistic_weighted_l2",
         "rungs_evaluated": len(ladder_results),
     }
-
 
 def run_elo_ladder(
     engine,
@@ -140,7 +138,6 @@ def run_elo_ladder(
     print(f"--> Elo ước lượng ({difficulty}): ~{elo_summary['estimated_elo']} Elo")
     return results, elo_summary
 
-
 def run_puzzle_benchmark(
     engine,
     puzzle_csv_path: str,
@@ -221,7 +218,6 @@ def run_puzzle_benchmark(
         "by_band": band_reports,
     }
 
-
 def main():
     parser = argparse.ArgumentParser(
         description="Đo Elo chuẩn hóa qua Calibration Ladder, Ablation Study và Lichess Puzzles"
@@ -296,7 +292,6 @@ def main():
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
     print(f"Đã lưu báo cáo Elo tại: {args.out}")
-
 
 if __name__ == "__main__":
     main()

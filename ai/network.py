@@ -4,7 +4,6 @@ import torch.nn.functional as F
 
 from config import Config
 
-
 # Lớp cơ chế Tự chú ý Nhân quả Đa đầu (Causal Multi-Head Self-Attention) trong kiến trúc Decoder-only
 class CausalSelfAttention(nn.Module):
     # Khởi tạo các tầng chiếu tuyến tính Query-Key-Value (QKV), tầng chiếu đầu ra và Dropout chống quá khớp
@@ -45,7 +44,6 @@ class CausalSelfAttention(nn.Module):
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         return self.resid_dropout(self.out_proj(y))
 
-
 # Khối giải mã Transformer chuẩn kiến trúc Pre-LN (LayerNorm đặt trước Attention và MLP)
 class TransformerBlock(nn.Module):
     def __init__(self, embed_dim, num_heads, dropout=0.1):
@@ -67,7 +65,6 @@ class TransformerBlock(nn.Module):
         x = x + self.attn(self.ln1(x))
         x = x + self.mlp(self.ln2(x))
         return x
-
 
 # Kiến trúc mạng ngôn ngữ tự hồi quy ChessGPT (Decoder-only Transformer) dự đoán phân phối nước đi kế tiếp
 class ChessGPT(nn.Module):

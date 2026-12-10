@@ -7,7 +7,6 @@ from config import Config
 from ai.tokenizer import ChessTokenizer
 from ai.network import ChessGPT
 
-
 # Lớp bọc trả về duy nhất tensor Logits để xuất đồ thị ONNX gọn sạch
 class _LogitsOnlyWrapper(torch.nn.Module):
     def __init__(self, model: ChessGPT):
@@ -17,7 +16,6 @@ class _LogitsOnlyWrapper(torch.nn.Module):
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
         logits, _ = self.model(input_ids)
         return logits
-
 
 # Chuyển đổi trọng số PyTorch (.pt) sang định dạng ONNX và lượng tử hóa INT8 phục vụ suy luận CPU trên Web
 def export_to_onnx(
@@ -110,7 +108,6 @@ def export_to_onnx(
             f"Đã xuất ONNX INT8: {int8_path} ({int8_mb:.1f} MB) | "
             f"Top-1 INT8: {tokenizer.id_to_token[q_top1]}"
         )
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Xuất mô hình ChessGPT sang ONNX / INT8")

@@ -1,7 +1,6 @@
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
-
 # 3 thể thức đồng hồ đếm ngược chính thức của Web Chess Arena
 TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
     "standard": {
@@ -33,12 +32,10 @@ DifficultyLiteral = Literal[
 TimeControlLiteral = Literal["standard", "rapid", "blitz"]
 ColorChoiceLiteral = Literal["white", "black", "random"]
 
-
 class AIMoveRequest(BaseModel):
     moves: List[str] = Field(default_factory=list, description="Danh sách nước đi UCI từ đầu ván")
     fen: Optional[str] = Field(default=None, description="FEN xuất phát (bỏ trống nếu từ thế cờ chuẩn)")
     difficulty: DifficultyLiteral = Field(default="club", description="Cấp độ AI (beginner..gm)")
-
 
 class AIMoveResponse(BaseModel):
     uci: str
@@ -50,24 +47,27 @@ class AIMoveResponse(BaseModel):
     result: Optional[str] = None
     termination: Optional[str] = None
 
-
 class HintRequest(BaseModel):
     moves: List[str] = Field(default_factory=list)
     fen: Optional[str] = None
+    difficulty: DifficultyLiteral = Field(default="club", description="Cấp độ gợi ý (đồng bộ độ mạnh Máy)")
     top_k: int = Field(default=3, ge=1, le=5)
-    temperature: float = Field(default=0.35, gt=0.01, le=2.0)
+    temperature: float = Field(default=0.5, gt=0.01, le=2.0)
 
+class StockfishMoveRequest(BaseModel):
+    moves: List[str] = Field(default_factory=list)
+    fen: Optional[str] = None
+    elo: int = Field(default=1800, ge=1320, le=3000, description="Mức Elo Stockfish (1320..3000)")
+    time_limit: float = Field(default=0.05, ge=0.01, le=1.0)
 
 class HintItem(BaseModel):
     uci: str
     san: str
     prob: float
 
-
 class HintResponse(BaseModel):
     hints: List[HintItem]
     elapsed_ms: float
-
 
 class AnalyzeRequest(BaseModel):
     pgn: Optional[str] = Field(default=None, description="Chuỗi PGN hoàn chỉnh")
@@ -77,12 +77,10 @@ class AnalyzeRequest(BaseModel):
     time_per_move: float = Field(default=0.05, ge=0.01, le=0.5)
     with_llm: bool = Field(default=True, description="Gắn gợi ý Top-3 ChessLLM tại các nước sai lầm")
 
-
 class CreateRoomRequest(BaseModel):
     time_control: TimeControlLiteral = Field(default="blitz")
     creator_color: ColorChoiceLiteral = Field(default="white")
     creator_name: str = Field(default="Người chơi 1", max_length=40)
-
 
 class CreateRoomResponse(BaseModel):
     room_id: str
@@ -93,9 +91,8 @@ class CreateRoomResponse(BaseModel):
     creator_color: str
     player_token: str
 
-
 class SaveGameRequest(BaseModel):
-    mode: Literal["ai", "pvp"] = "ai"
+    mode: Literal["ai", "pvp", "sf_vs_llm"] = "ai"
     white_name: str = Field(default="Người chơi", max_length=60)
     black_name: str = Field(default="ChessLLM", max_length=60)
     difficulty: Optional[str] = None
@@ -104,7 +101,6 @@ class SaveGameRequest(BaseModel):
     termination: str = "unknown"
     moves: List[str] = Field(default_factory=list)
     pgn: Optional[str] = None
-
 
 class GameSummary(BaseModel):
     id: str
@@ -118,7 +114,6 @@ class GameSummary(BaseModel):
     plies: int
     has_analysis: bool
     created_at: str
-
 
 class GameDetail(GameSummary):
     pgn: str

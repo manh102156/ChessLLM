@@ -1,8 +1,3 @@
-"""
-Unit Test độc lập cho lõi tìm kiếm C++ (search_core.dll / search_core.so).
-Chạy từ thư mục gốc dự án:
-    python game/cpp_search/test_cpp_core.py
-"""
 import ctypes
 import platform
 import random
@@ -11,7 +6,6 @@ import time
 from pathlib import Path
 
 import chess
-
 
 def load_cpp_lib():
     base_dir = Path(__file__).resolve().parent
@@ -42,7 +36,6 @@ def load_cpp_lib():
     ]
     lib.search_best_move.restype = ctypes.c_int
     return lib
-
 
 def call_search(
     lib,
@@ -76,7 +69,6 @@ def call_search(
     uci_str = out_uci.value.decode("utf-8").strip().lower()
     return rc, uci_str, out_score.value, out_depth.value, out_nodes.value, elapsed_ms
 
-
 def test_perft(lib):
     print("[1/5] Kiểm tra luật cờ vua bằng Perft (6 thế cờ chuẩn quốc tế)...")
     cases = [
@@ -94,7 +86,6 @@ def test_perft(lib):
         assert got == expected, f"Perft mismatch at {name}: {got} != {expected}"
     print("  => Perft 6/6 PASS (100% đúng luật cờ vua)!\n")
 
-
 def test_speed_and_depth(lib):
     print("[2/5] Kiểm tra tốc độ (NPS) và độ sâu trong 380 ms...")
     fen = "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQ1RK1 w - - 0 8"
@@ -105,7 +96,6 @@ def test_speed_and_depth(lib):
     assert rc == 0 and chess.Move.from_uci(uci) in b.legal_moves
     assert depth >= 6, f"Độ sâu quá nông ({depth}), kiểm tra cờ tối ưu -O3!"
     print("  => Speed & Depth PASS!\n")
-
 
 def test_tactics(lib):
     print("[3/5] Kiểm tra giải thế cờ chiến thuật (Mate-in-1, Mate-in-2, Mate-in-3, Chống treo quân)...")
@@ -136,7 +126,6 @@ def test_tactics(lib):
     assert uci4 != "f3d5", "AI bị kéo vào nước thí Hậu!"
     print("  => Tactics & Anti-blunder PASS!\n")
 
-
 def test_timeout_stress(lib):
     print("[4/5] Kiểm tra Timeout Stress Test (5 ms trên 50 thế cờ ngẫu nhiên)...")
     rng = random.Random(42)
@@ -154,7 +143,6 @@ def test_timeout_stress(lib):
         assert mv in b.legal_moves, f"Illegal move {uci} on stress board {i}"
     print("  => Timeout Stress Test 50/50 PASS (0 crash, 0 nước bất hợp lệ)!\n")
 
-
 def test_selfplay_consistency(lib):
     print("[5/5] Kiểm tra tự đấu 60 nước (đối chiếu 100% tính hợp lệ với python-chess)...")
     b = chess.Board()
@@ -168,7 +156,6 @@ def test_selfplay_consistency(lib):
         b.push(mv)
     print(f"  - Hoàn thành {len(b.move_stack)} plies hợp lệ tuyệt đối! Kết quả: {b.result(claim_draw=True)}")
     print("  => Self-play Consistency PASS!\n")
-
 
 if __name__ == "__main__":
     try:

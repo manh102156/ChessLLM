@@ -12,7 +12,6 @@ from ai.dataset import get_dataloaders
 from ai.network import ChessGPT
 from ai.benchmark import evaluate_on_loader, evaluate_legal_move_rate
 
-
 def _resolve_resume_path(resume_path: str = "") -> str:
     candidates = [
         resume_path,
@@ -24,7 +23,6 @@ def _resolve_resume_path(resume_path: str = "") -> str:
         if path and os.path.exists(path):
             return path
     return ""
-
 
 # Huấn luyện (từ đầu hoặc nối tiếp trọn vẹn qua nhiều phiên Kaggle) và đánh giá trên tập Test
 def train_and_benchmark(
@@ -267,7 +265,6 @@ def train_and_benchmark(
         f"Masked Top-3: {legal_metrics['masked_top3_acc']:.2f}% | "
         f"Masked Top-5: {legal_metrics['masked_top5_acc']:.2f}%"
     )
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Huấn luyện ChessGPT với Full Resume")

@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChessLLM Arena</title>
+  <link rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2381b64c'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='40' fill='%23161512'%3E%E2%99%9E%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap"
+    rel="stylesheet" />
+  <!-- Chessground (Lichess official board CSS) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.base.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.brown.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.cburnett.css" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+
+<body>
+  <!-- Top Navbar (gọn gàng, không text thừa) -->
+  <header class="topbar">
+    <div class="brand" id="brand-home" title="ChessLLM Arena">
+      <span class="brand-icon">♞</span>
+      <span class="brand-title">ChessLLM</span>
+    </div>
+
+    <div class="topbar-right">
+      <button class="btn btn-secondary btn-sm btn-with-icon hidden" id="btn-back-lobby"><svg class="ui-icon"
+          viewBox="0 0 24 24">
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg><span>Về sảnh</span></button>
+      <button class="icon-btn" id="btn-help-toggle" title="Phím tắt"><svg class="ui-icon" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" />
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg></button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- MÀN HÌNH 1: SẢNH CHỜ (LOBBY) -->
+    <section id="view-lobby" class="view active">
+      <div class="lobby-grid">
+        <!-- Card 1: Đấu với ChessLLM -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-badge badge-emerald">AI Arena</span>
+          </div>
+
+          <div class="form-group">
+            <label>Cấp độ</label>
+            <div class="tier-grid" id="ai-tier-grid"></div>
+          </div>
+
+          <div class="form-group">
+            <label>Thể thức</label>
+            <div class="seg-group" id="ai-tc-group"></div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>Chọn màu quân</label>
+              <div class="seg-group" id="ai-color-group">
+                <button class="seg-btn active" data-value="white"><svg class="piece-ico piece-ico-w"
+                    viewBox="2.5 4 19 18.5" aria-hidden="true">
+                    <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                    <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                  </svg><span>Trắng</span></button>
+                <button class="seg-btn" data-value="random">Ngẫu nhiên</button>
+                <button class="seg-btn" data-value="black"><svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5"
+                    aria-hidden="true">
+                    <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                    <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                  </svg><span>Đen</span></button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>Trợ lý gợi ý</label>
+              <label class="toggle-row">
+                <input type="checkbox" id="ai-hint-enabled" checked />
+                <span>Cho phép dùng Gợi ý trong trận</span>
+              </label>
+            </div>
+          </div>
+
+          <button class="btn btn-primary btn-lg" id="btn-start-ai">Bắt đầu</button>
+        </div>
+
+        <!-- Card 2: Mời bạn bè (PvP WebSocket) -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-badge badge-blue">PvP</span>
+          </div>
+
+          <div class="form-group">
+            <label for="pvp-player-name">Tên hiển thị</label>
+            <input type="text" id="pvp-player-name" class="input" value="Người chơi 1" maxlength="32"
+              placeholder="Nhập tên..." />
+          </div>
+
+          <div class="form-group">
+            <label>Thể thức</label>
+            <div class="seg-group" id="pvp-tc-group"></div>
+          </div>
+
+          <div class="form-group">
+            <label>Chọn màu quân</label>
+            <div class="seg-group" id="pvp-color-group">
+              <button class="seg-btn active" data-value="white"><svg class="piece-ico piece-ico-w"
+                  viewBox="2.5 4 19 18.5" aria-hidden="true">
+                  <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                  <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                </svg><span>Trắng</span></button>
+              <button class="seg-btn" data-value="random">Ngẫu nhiên</button>
+              <button class="seg-btn" data-value="black"><svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5"
+                  aria-hidden="true">
+                  <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                  <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                </svg><span>Đen</span></button>
+            </div>
+          </div>
+
+          <button class="btn btn-blue btn-lg" id="btn-create-room">Tạo phòng</button>
+
+          <div class="divider-text"><span>hoặc vào phòng bằng mã</span></div>
+
+          <div class="join-room-row">
+            <input type="text" id="join-room-code" class="input mono uppercase" maxlength="10"
+              placeholder="VD: A7K2M9" />
+            <button class="btn btn-secondary" id="btn-join-room">Vào phòng</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Row: Phân tích tự do & Kho ván đấu -->
+      <div class="lobby-bottom-grid">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-badge badge-amber">Chess Analyzer</span>
+          </div>
+          <textarea id="free-analyze-input" class="textarea mono" rows="3"
+            placeholder="Dán biên bản ván cờ hoặc tải file .pgn, .txt lên để phân tích..."></textarea>
+          <input type="file" id="free-pgn-file" accept=".pgn,.txt" class="hidden" />
+          <div class="card-actions">
+            <button class="btn btn-amber" id="btn-free-analyze">Phân tích</button>
+            <button class="btn btn-ghost" id="btn-upload-pgn">Tải file biên bản (.pgn/.txt)</button>
+            <span class="file-chip mono hidden" id="free-pgn-chip">
+              <span class="file-chip-name" id="free-pgn-filename"></span>
+              <button type="button" class="file-chip-clear" id="btn-clear-pgn-file" title="Gỡ file đã chọn"><svg
+                  class="ui-icon" viewBox="0 0 24 24">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg></button>
+            </span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header row-between">
+            <div>
+              <span class="card-badge badge-slate">Lịch sử đấu</span>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btn-refresh-games">Làm mới</button>
+          </div>
+          <div class="games-list" id="recent-games-list">
+            <div class="empty-state">Đang tải lịch sử ván đấu...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MÀN HÌNH 2: PHÒNG ĐẤU (ARENA) -->
+    <section id="view-arena" class="view">
+      <div class="arena-layout">
+        <!-- Cột bàn cờ (tọa độ nằm ngoài rìa, độ rộng 2 thanh người chơi khớp 100% bàn cờ) -->
+        <div class="board-column">
+          <div class="board-stage">
+            <div class="coord-corner"></div>
+            <div class="player-bar" id="player-bar-top">
+              <div class="player-info">
+                <span class="conn-dot online" id="top-conn-dot"></span>
+                <div>
+                  <div class="player-name" id="top-player-name">Đối thủ</div>
+                  <div class="captured-row">
+                    <span class="captured-pieces" id="top-captured"></span>
+                    <span class="mat-diff" id="top-mat-diff"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="clock-box" id="top-clock">03:00</div>
+            </div>
+
+            <div class="coord-ranks mono" id="arena-coord-ranks"></div>
+            <div class="board-wrap" id="arena-board-wrap">
+              <div id="arena-board" class="cg-board-box"></div>
+              <div class="promo-overlay hidden" id="promo-overlay">
+                <div class="promo-dialog">
+                  <div class="promo-title">Chọn quân phong cấp</div>
+                  <div class="promo-choices">
+                    <button class="promo-btn" data-piece="q" title="Hậu (Queen)">♛<span>Hậu</span></button>
+                    <button class="promo-btn" data-piece="r" title="Xe (Rook)">♜<span>Xe</span></button>
+                    <button class="promo-btn" data-piece="b" title="Tượng (Bishop)">♝<span>Tượng</span></button>
+                    <button class="promo-btn" data-piece="n" title="Mã (Knight)">♞<span>Mã</span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="coord-corner"></div>
+            <div class="coord-files mono" id="arena-coord-files"></div>
+
+            <div class="coord-corner"></div>
+            <div class="player-bar" id="player-bar-bottom">
+              <div class="player-info">
+                <span class="conn-dot online" id="bottom-conn-dot"></span>
+                <div>
+                  <div class="player-name" id="bottom-player-name">Bạn</div>
+                  <div class="captured-row">
+                    <span class="captured-pieces" id="bottom-captured"></span>
+                    <span class="mat-diff" id="bottom-mat-diff"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="clock-box" id="bottom-clock">03:00</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cột điều khiển bên phải (kiểu Desktop App: Header + Tỉ số | Invite/Alert | Lịch sử | Gợi ý | Nút) -->
+        <aside class="side-panel">
+          <!-- Header phòng đấu + Tỉ số phiên Trắng - Đen -->
+          <div class="panel-card arena-header-card">
+            <div class="arena-hdr-row1">
+              <div class="arena-title-row">
+                <span class="status-dot" id="arena-status-dot"></span>
+                <span class="arena-match-title" id="arena-mode-badge">Người vs ChessLLM</span>
+              </div>
+              <div class="score-line mono" id="arena-score-line">Trắng 0 – 0 Đen</div>
+            </div>
+            <div class="arena-hdr-row2">
+              <div class="arena-sub-row">
+                <span id="arena-turn-text">Đang thi đấu</span>
+                <span class="muted" id="arena-tc-sep">·</span>
+                <span class="mono muted" id="arena-tc-badge">Blitz 3+2</span>
+              </div>
+              <span class="pill pill-amber thinking-pill" id="arena-thinking-badge">Đang tính...</span>
+            </div>
+          </div>
+
+          <!-- Link mời PvP (nằm gọn trong panel phải, KHÔNG đẩy tràn bàn cờ!) -->
+          <div class="panel-card invite-box hidden" id="pvp-invite-banner">
+            <div class="invite-box-top">
+              <span>Mã phòng: <strong class="mono" id="invite-room-code"></strong></span>
+              <button class="btn btn-xs btn-primary" id="btn-copy-invite">Copy</button>
+            </div>
+            <div class="invite-url-text mono" id="invite-room-url"></div>
+          </div>
+
+          <!-- Thông báo cầu hòa / reconnect (nằm gọn trong panel phải) -->
+          <div class="panel-card alert-box hidden" id="arena-alert-banner">
+            <div id="arena-alert-text"></div>
+            <div class="alert-actions hidden" id="draw-offer-actions">
+              <button class="btn btn-xs btn-primary" id="btn-accept-draw">Chấp nhận</button>
+              <button class="btn btn-xs btn-danger" id="btn-decline-draw">Từ chối</button>
+            </div>
+          </div>
+
+          <!-- Lịch sử nước đi 3 cột (# | Trắng | Đen) — click để xem lại thế cờ cũ -->
+          <div class="panel-card moves-card">
+            <div class="panel-title-row">
+              <span>Lịch sử nước đi</span>
+              <span class="muted mono" id="arena-ply-count">0 nước</span>
+            </div>
+            <div class="moves-table-wrap" id="arena-moves-wrap">
+              <table class="moves-table">
+                <thead>
+                  <tr>
+                    <th class="col-num">#</th>
+                    <th class="col-w"><svg class="piece-ico piece-ico-w" viewBox="2.5 4 19 18.5" aria-hidden="true">
+                        <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                        <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                      </svg><span>Trắng</span></th>
+                    <th class="col-b"><svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5" aria-hidden="true">
+                        <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                        <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                      </svg><span>Đen</span></th>
+                  </tr>
+                </thead>
+                <tbody id="arena-moves-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Gợi ý (Luôn hiện khi bật Gợi ý, có đồng hồ đếm ngược theo thể thức) -->
+          <div class="panel-card hidden" id="hint-results-card">
+            <div class="panel-title-row">
+              <span>Gợi ý</span>
+              <span class="hint-timer-badge mono" id="hint-countdown">--</span>
+            </div>
+            <div class="hint-list" id="hint-list"></div>
+          </div>
+
+          <!-- Nút điều khiển tự chia đều cân đối theo chế độ -->
+          <div class="panel-card controls-card">
+            <div class="controls-grid">
+              <button class="btn btn-secondary btn-with-icon" id="btn-pause"><svg class="ui-icon" viewBox="0 0 24 24">
+                  <rect x="6" y="4" width="4" height="16" rx="1" />
+                  <rect x="14" y="4" width="4" height="16" rx="1" />
+                </svg><span>Tạm dừng</span></button>
+              <button class="btn btn-secondary" id="btn-hint">Gợi ý: Tắt</button>
+              <button class="btn btn-secondary" id="btn-undo">Hoàn tác</button>
+              <button class="btn btn-secondary hidden" id="btn-offer-draw">Cầu hòa</button>
+              <button class="btn btn-amber hidden" id="btn-arena-analyze">Phân tích</button>
+              <button class="btn btn-danger" id="btn-resign">Đầu hàng</button>
+              <button class="btn btn-secondary" id="btn-new-match">Trận mới</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- MÀN HÌNH 3: PHÂN TÍCH CUỐI TRẬN (REVIEW) -->
+    <section id="view-review" class="view">
+      <div class="review-loading hidden" id="review-loading">
+        <div class="spinner"></div>
+        <div class="loading-title">Đang phân tích ván đấu...</div>
+      </div>
+
+      <div class="review-empty" id="review-empty">
+        <h3>Chưa có ván đấu nào được chọn để phân tích</h3>
+        <button class="btn btn-primary" id="btn-review-to-lobby">Về Sảnh chờ</button>
+      </div>
+
+      <div class="review-layout hidden" id="review-content">
+        <!-- Cột trái: Eval Bar + Bàn cờ Review + Điều khiển -->
+        <div class="review-board-col">
+          <div class="review-board-row">
+            <div class="eval-bar-wrap" title="Thanh đánh giá lợi thế">
+              <div class="eval-bar-white" id="review-eval-white" style="height: 50%"></div>
+              <div class="eval-bar-label" id="review-eval-label">0.0</div>
+            </div>
+            <div class="review-stage">
+              <div class="coord-ranks mono" id="review-coord-ranks"></div>
+              <div class="board-wrap review-board-wrap" id="review-board-wrap">
+                <div id="review-board" class="cg-board-box"></div>
+              </div>
+              <div class="coord-corner"></div>
+              <div class="coord-files mono" id="review-coord-files"></div>
+            </div>
+          </div>
+
+          <div class="review-nav-bar">
+            <button class="btn btn-secondary btn-sm btn-icon-only" id="rev-first" title="Đầu ván (Home)"><svg
+                class="ui-icon" viewBox="0 0 24 24">
+                <line x1="5" y1="5" x2="5" y2="19" />
+                <polygon points="19 5 9 12 19 19 19 5" />
+              </svg></button>
+            <button class="btn btn-secondary btn-sm btn-icon-only" id="rev-prev" title="Nước trước (←)"><svg
+                class="ui-icon" viewBox="0 0 24 24">
+                <polyline points="15 18 9 12 15 6" />
+              </svg></button>
+            <span class="mono review-step-label" id="rev-step-label">0 / 0</span>
+            <button class="btn btn-secondary btn-sm btn-icon-only" id="rev-next" title="Nước sau (→)"><svg
+                class="ui-icon" viewBox="0 0 24 24">
+                <polyline points="9 18 15 12 9 6" />
+              </svg></button>
+            <button class="btn btn-secondary btn-sm btn-icon-only" id="rev-last" title="Cuối ván (End)"><svg
+                class="ui-icon" viewBox="0 0 24 24">
+                <polygon points="5 5 15 12 5 19 5 5" />
+                <line x1="19" y1="5" x2="19" y2="19" />
+              </svg></button>
+            <button class="btn btn-secondary btn-sm btn-with-icon" id="rev-autoplay" title="Tự động chạy cả ván"><svg
+                class="ui-icon" viewBox="0 0 24 24">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg><span>Tự chạy</span></button>
+            <select id="rev-speed" class="rev-speed-select" title="Thời gian mỗi nước">
+              <option value="1500">1.5s/nước</option>
+              <option value="2500" selected>2.5s/nước</option>
+              <option value="4000">4s/nước</option>
+            </select>
+            <button class="btn btn-primary btn-sm btn-with-icon" id="rev-export-pgn"><svg class="ui-icon"
+                viewBox="0 0 24 24">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg><span>Xuất .pgn</span></button>
+          </div>
+        </div>
+
+        <!-- Cột phải: Eval Graph + Accuracy + Inspector + Bảng lịch sử 3 cột Trắng/Đen -->
+        <aside class="review-side">
+          <div class="panel-card">
+            <div class="panel-title-row">
+              <span>Biểu đồ lợi thế (Eval Graph)</span>
+            </div>
+            <div class="eval-chart-box" id="review-eval-chart"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="accuracy-grid">
+              <div class="acc-box">
+                <div class="acc-side" id="rev-white-side"><svg class="piece-ico piece-ico-w" viewBox="2.5 4 19 18.5"
+                    aria-hidden="true">
+                    <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                    <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                  </svg><span>Trắng</span></div>
+                <div class="acc-score" id="rev-white-acc" title="Độ chính xác trung bình các nước đi (0–100%)">--%</div>
+                <div class="acc-acpl muted" id="rev-white-acpl"
+                  title="Average Centipawn Loss — Điểm mất trung bình mỗi nước (càng thấp càng chính xác)">ACPL: --
+                </div>
+                <div class="acc-counts" id="rev-white-counts"></div>
+              </div>
+              <div class="acc-box">
+                <div class="acc-side" id="rev-black-side"><svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5"
+                    aria-hidden="true">
+                    <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                    <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                  </svg><span>Đen</span></div>
+                <div class="acc-score" id="rev-black-acc" title="Độ chính xác trung bình các nước đi (0–100%)">--%</div>
+                <div class="acc-acpl muted" id="rev-black-acpl"
+                  title="Average Centipawn Loss — Điểm mất trung bình mỗi nước (càng thấp càng chính xác)">ACPL: --
+                </div>
+                <div class="acc-counts" id="rev-black-counts"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card inspector-card" id="rev-inspector">
+            <div class="inspector-header">
+              <span class="mono inspector-move" id="rev-insp-move">Thế cờ ban đầu</span>
+              <span class="cls-badge hidden" id="rev-insp-badge"></span>
+            </div>
+            <div class="inspector-body" id="rev-insp-body">Chọn nước đi bên dưới hoặc dùng phím ← / → để duyệt.</div>
+          </div>
+
+          <!-- Bảng lịch sử nước đi 3 cột (# | ♔ Trắng | ♚ Đen) rõ ràng như bản Desktop -->
+          <div class="panel-card review-moves-card">
+            <div class="panel-title-row">
+              <span>Lịch sử nước đi</span>
+            </div>
+            <div class="review-table-wrap">
+              <table class="moves-table review-moves-table">
+                <thead>
+                  <tr>
+                    <th class="col-num">#</th>
+                    <th class="col-w"><svg class="piece-ico piece-ico-w" viewBox="2.5 4 19 18.5" aria-hidden="true">
+                        <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                        <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                      </svg><span>Trắng</span></th>
+                    <th class="col-b"><svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5" aria-hidden="true">
+                        <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+                        <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+                      </svg><span>Đen</span></th>
+                  </tr>
+                </thead>
+                <tbody id="review-moves-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL KẾT THÚC VÁN -->
+  <div class="modal-backdrop hidden" id="gameover-modal">
+    <div class="modal-card">
+      <div class="modal-result mono" id="modal-result-score">1 - 0</div>
+      <h3 id="modal-result-title">Chiếu hết!</h3>
+      <p class="muted" id="modal-result-desc">Trắng giành chiến thắng.</p>
+      <div class="modal-actions">
+        <button class="btn btn-amber btn-lg" id="btn-modal-analyze">Phân tích ván đấu</button>
+        <div class="modal-sub-actions">
+          <button class="btn btn-primary" id="btn-modal-rematch">Chơi lại</button>
+          <button class="btn btn-secondary" id="btn-modal-lobby">Về sảnh chờ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL PHÍM TẮT (?) -->
+  <div class="modal-backdrop hidden" id="help-modal">
+    <div class="modal-card help-card">
+      <div class="row-between">
+        <h3>Phím tắt nhanh</h3>
+        <button class="btn btn-ghost btn-xs btn-icon-only" id="btn-close-help"><svg class="ui-icon" viewBox="0 0 24 24">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg></button>
+      </div>
+      <div class="hotkey-list mono">
+        <div><span>Space</span> Tạm dừng / Tiếp tục</div>
+        <div><span>F</span> Bật / Tắt gợi ý Top-3</div>
+        <div><span>Z</span> Hoàn tác nước đi</div>
+        <div><span>G</span> Đầu hàng</div>
+        <div><span>R</span> Trận mới</div>
+        <div><span>← / →</span> Duyệt lịch sử nước đi</div>
+        <div><span>Ctrl+Shift+S</span> Lab: ChessLLM vs Stockfish</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ẨN: LAB CHESSLLM VS STOCKFISH -->
+  <div class="modal-backdrop hidden" id="lab-modal">
+    <div class="modal-card lab-card">
+      <div class="row-between">
+        <div>
+          <span class="card-badge badge-amber">Lab</span>
+          <h3 style="margin:4px 0 0">ChessLLM vs Stockfish</h3>
+        </div>
+        <button class="btn btn-ghost btn-xs btn-icon-only" id="btn-close-lab"><svg class="ui-icon" viewBox="0 0 24 24">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg></button>
+      </div>
+
+      <div class="form-row-2" style="margin-top:14px; text-align:left">
+        <div class="form-group">
+          <label>ChessLLM</label>
+          <select id="lab-llm-tier" class="input"></select>
+        </div>
+        <div class="form-group">
+          <label>Stockfish</label>
+          <select id="lab-sf-elo" class="input">
+            <option value="1320">1320 Elo</option>
+            <option value="1500">1500 Elo</option>
+            <option value="1800" selected>1800 Elo</option>
+            <option value="2100">2100 Elo</option>
+            <option value="2400">2400 Elo</option>
+            <option value="2600">2600 Elo</option>
+            <option value="2720">2720 Elo</option>
+            <option value="2800">2800 Elo</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row-2" style="text-align:left">
+        <div class="form-group">
+          <label>Màu quân ChessLLM</label>
+          <select id="lab-llm-color" class="input">
+            <option value="white">Trắng</option>
+            <option value="random">Ngẫu nhiên</option>
+            <option value="black">Đen</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Tốc độ mỗi nước</label>
+          <select id="lab-delay-ms" class="input">
+            <option value="250">Nhanh (0.25s)</option>
+            <option value="650" selected>Vừa (0.65s)</option>
+            <option value="1200">Chậm (1.2s)</option>
+          </select>
+        </div>
+      </div>
+
+      <button class="btn btn-primary btn-lg" id="btn-start-lab">Bắt đầu</button>
+    </div>
+  </div>
+
+  <!-- MODAL XÁC NHẬN ĐẦU HÀNG -->
+  <div class="modal-backdrop hidden" id="resign-confirm-modal">
+    <div class="modal-card confirm-card">
+      <h3 id="resign-confirm-title">Xác nhận đầu hàng?</h3>
+      <p class="muted" id="resign-confirm-desc">Bạn sẽ thua ván đấu này ngay lập tức.</p>
+      <div class="modal-sub-actions" style="margin-top:16px">
+        <button class="btn btn-secondary" id="btn-cancel-resign">Hủy</button>
+        <button class="btn btn-danger" id="btn-confirm-resign">Đầu hàng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL XÁC NHẬN VÁN ĐẤU (PVP READY CHECK) -->
+  <div class="modal-backdrop hidden" id="pvp-ready-modal">
+    <div class="modal-card ready-card">
+      <span class="card-badge badge-blue">XÁC NHẬN VÁN ĐẤU</span>
+      <h3 style="margin:6px 0 4px">Cả hai người chơi đã vào phòng</h3>
+      <p class="muted mono ready-subtitle" id="pvp-ready-subtitle">Phòng #------ · Blitz 3+2</p>
+
+      <div class="ready-players-grid">
+        <div class="ready-player-box" id="pvp-ready-white-box">
+          <div class="ready-player-side"><svg class="piece-ico piece-ico-w" viewBox="2.5 4 19 18.5" aria-hidden="true">
+              <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+              <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+            </svg><span>Trắng</span></div>
+          <div class="ready-player-name" id="pvp-ready-white-name">Người chơi 1</div>
+          <span class="ready-status-pill" id="pvp-ready-white-status">Chờ xác nhận</span>
+        </div>
+        <div class="ready-player-box" id="pvp-ready-black-box">
+          <div class="ready-player-side"><svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5" aria-hidden="true">
+              <path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z" />
+              <rect x="5" y="18.8" width="14" height="2.4" rx="1" />
+            </svg><span>Đen</span></div>
+          <div class="ready-player-name" id="pvp-ready-black-name">Người chơi 2</div>
+          <span class="ready-status-pill" id="pvp-ready-black-status">Chờ xác nhận</span>
+        </div>
+      </div>
+
+      <p class="muted ready-hint" id="pvp-ready-hint">Đồng hồ sẽ bắt đầu tính giờ ngay khi cả hai bấm Sẵn sàng.</p>
+
+      <div class="modal-sub-actions" id="pvp-ready-actions" style="margin-top:14px">
+        <button class="btn btn-secondary" id="btn-pvp-leave-ready">Rời phòng</button>
+        <button class="btn btn-primary" id="btn-pvp-ready">Sẵn sàng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script type="module" src="/static/arena.js"></script>
+</body>
+
+</html>
