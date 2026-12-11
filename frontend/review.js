@@ -430,5 +430,5 @@ export function initReviewModule({ showToast, switchView }) {
     else if (ev.key === 'End') { ev.preventDefault(); goToPly(report.plies?.length || 0); }
   });
 
-  return { analyzePayload };
+  return { analyzePayload, hasReport: () => Boolean(report), stopAutoPlay };
 }

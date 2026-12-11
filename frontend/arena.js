@@ -174,23 +174,93 @@ function updateTopbarNavigation(activeView) {
   backBtn.classList.toggle('hidden', !showBack);
 }
 
-function goHomeToLobby() {
+function getCurrentView() {
+  if (document.getElementById('view-review')?.classList.contains('active')) return 'review';
+  if (document.getElementById('view-arena')?.classList.contains('active')) return 'arena';
+  return 'lobby';
+}
+
+function goHomeToLobby(opts = {}) {
   document.getElementById('resign-confirm-modal')?.classList.add('hidden');
   document.getElementById('pvp-ready-modal')?.classList.add('hidden');
+  document.getElementById('gameover-modal')?.classList.add('hidden');
+  if (typeof reviewModule !== 'undefined' && reviewModule.stopAutoPlay) reviewModule.stopAutoPlay();
   closeWebSocket();
   stopLabLoop();
   stopLocalClockLoop();
   stopHintCountdown();
-  if (location.pathname.startsWith('/room/')) history.pushState({}, '', '/');
-  switchView('lobby');
+  app.gameStatus = 'idle';
+  switchView('lobby', { skipHistory: Boolean(opts.fromPopstate) });
+  if (location.pathname.startsWith('/room/') || location.hash) {
+    history.replaceState({ view: 'lobby' }, '', '/');
+  }
   loadRecentGames();
 }
 
-function switchView(name) {
+function switchView(name, opts = {}) {
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   document.getElementById(`view-${name}`).classList.add('active');
   updateTopbarNavigation(name);
+
+  if (opts.skipHistory) return;
+  if (name === 'lobby') {
+    if (location.pathname.startsWith('/room/') || location.hash) {
+      history.replaceState({ view: 'lobby' }, '', '/');
+    }
+  } else if (name === 'arena') {
+    if (location.pathname.startsWith('/room/')) {
+      history.replaceState({ view: 'arena', roomId: app.roomId }, '', location.pathname);
+    } else if (location.hash !== '#arena') {
+      history.pushState({ view: 'arena' }, '', '#arena');
+    }
+  } else if (name === 'review') {
+    if (location.hash !== '#review') {
+      history.pushState({ view: 'review' }, '', '#review');
+    }
+  }
 }
+
+// Đồng bộ chặt URL và màn hình hiển thị khi bấm Lùi / Tiến trên trình duyệt
+window.addEventListener('popstate', () => {
+  const curView = getCurrentView();
+  if (curView === 'arena' && (app.gameStatus === 'active' || app.gameStatus === 'paused')) {
+    const keepUrl = app.mode === 'pvp' && app.roomId ? `/room/${app.roomId}` : '#arena';
+    history.pushState({ view: 'arena', roomId: app.roomId }, '', keepUrl);
+    showToast('Đang trong trận — hãy hoàn thành hoặc Đầu hàng trước khi rời phòng.');
+    return;
+  }
+
+  const roomMatch = location.pathname.match(/^\/room\/([A-Za-z0-9]+)/);
+  if (roomMatch) {
+    if (curView !== 'arena' || app.roomId !== roomMatch[1].toUpperCase()) {
+      connectPvPRoom(roomMatch[1]);
+    }
+    return;
+  }
+
+  if (location.hash === '#review') {
+    if (reviewModule.hasReport()) {
+      switchView('review', { skipHistory: true });
+    } else {
+      history.replaceState({ view: 'lobby' }, '', '/');
+      if (curView !== 'lobby') goHomeToLobby({ fromPopstate: true });
+    }
+    return;
+  }
+
+  if (location.hash === '#arena') {
+    if (curView === 'arena' && app.gameStatus === 'finished') {
+      return;
+    }
+    history.replaceState({ view: 'lobby' }, '', '/');
+    if (curView !== 'lobby') goHomeToLobby({ fromPopstate: true });
+    return;
+  }
+
+  if (curView !== 'lobby') {
+    goHomeToLobby({ fromPopstate: true });
+  }
+});
 
 const reviewModule = initReviewModule({ showToast, switchView });
 
@@ -1167,7 +1237,7 @@ function connectPvPRoom(roomId, token = null, name = '') {
 
   ws.onmessage = (ev) => handlePvPMessage(JSON.parse(ev.data));
   ws.onclose = (ev) => {
-    if (ev.code === 4004) { showToast(`Không tìm thấy phòng ${code}.`); switchView('lobby'); }
+    if (ev.code === 4004) { showToast(`Không tìm thấy phòng ${code}.`); goHomeToLobby(); }
   };
   ws.onerror = () => showToast('Mất kết nối WebSocket tới phòng đấu.');
 }
@@ -1570,8 +1640,7 @@ document.getElementById('btn-new-match').addEventListener('click', () => {
   if (app.mode === 'ai') startAIGame();
   else if (app.mode === 'sf_vs_llm') document.getElementById('lab-modal').classList.remove('hidden');
   else {
-    if (location.pathname.startsWith('/room/')) history.pushState({}, '', '/');
-    switchView('lobby');
+    goHomeToLobby();
   }
 });
 
@@ -1592,9 +1661,7 @@ document.getElementById('btn-modal-rematch').addEventListener('click', () => {
   else startAIGame();
 });
 document.getElementById('btn-modal-lobby').addEventListener('click', () => {
-  document.getElementById('gameover-modal').classList.add('hidden');
-  if (location.pathname.startsWith('/room/')) history.pushState({}, '', '/');
-  switchView('lobby');
+  goHomeToLobby();
 });
 
 // Phím tắt toàn cục kế thừa Desktop App + Ctrl+Shift+S mở Lab ẩn
@@ -1645,5 +1712,10 @@ window.addEventListener('keydown', (ev) => {
   await loadMeta();
   await loadRecentGames();
   const m = location.pathname.match(/^\/room\/([A-Za-z0-9]+)/);
-  if (m) connectPvPRoom(m[1]);
+  if (m) {
+    history.replaceState({ view: 'arena', roomId: m[1].toUpperCase() }, '', location.pathname);
+    connectPvPRoom(m[1]);
+  } else {
+    history.replaceState({ view: 'lobby' }, '', '/');
+  }
 })();
