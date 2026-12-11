@@ -89,7 +89,7 @@ class Config:
     GRAD_ACCUM_STEPS = 8
     LEARNING_RATE = 4e-4
     WEIGHT_DECAY = 0.01
-    EPOCHS = 12
+    EPOCHS = 10
     NUM_WORKERS = 2 if IS_KAGGLE else 0
     PIN_MEMORY = _HAS_CUDA
     DEVICE = "cuda" if _HAS_CUDA else "cpu"
