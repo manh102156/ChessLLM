@@ -4,12 +4,15 @@ import chess
 
 try:
     import torch as _torch
+
     _HAS_CUDA = _torch.cuda.is_available()
 except ImportError:
     _HAS_CUDA = False
 
+
 def _is_kaggle() -> bool:
     return os.path.exists("/kaggle/working")
+
 
 def _default_data_dir(base_dir: str) -> str:
     env_dir = os.environ.get("CHESSLLM_DATA_DIR")
@@ -19,6 +22,7 @@ def _default_data_dir(base_dir: str) -> str:
         return "/kaggle/input/chessllm-pgn-data"
     return os.path.join(base_dir, "data")
 
+
 def _default_checkpoint_dir(base_dir: str) -> str:
     env_dir = os.environ.get("CHESSLLM_CHECKPOINT_DIR")
     if env_dir:
@@ -27,11 +31,13 @@ def _default_checkpoint_dir(base_dir: str) -> str:
         return "/kaggle/working/checkpoints"
     return os.path.join(base_dir, "checkpoints")
 
+
 def _default_processed_dir(checkpoint_dir: str) -> str:
     env_dir = os.environ.get("CHESSLLM_PROCESSED_DIR")
     if env_dir:
         return env_dir
     return os.path.join(checkpoint_dir, "processed")
+
 
 def _default_stockfish_path(base_dir: str) -> str:
     env_path = os.environ.get("CHESSLLM_STOCKFISH_PATH")
@@ -41,6 +47,7 @@ def _default_stockfish_path(base_dir: str) -> str:
     if os.path.exists(win_local):
         return win_local
     return shutil.which("stockfish") or win_local
+
 
 # Cấu hình trung tâm cho đường dẫn dữ liệu, siêu tham số mạng ChessGPT và thông số hệ thống
 class Config:
@@ -64,25 +71,25 @@ class Config:
     STOCKFISH_PATH = _default_stockfish_path(BASE_DIR)
 
     # Tham số tiền xử lý dữ liệu PGN và độ dài ngữ cảnh chuỗi nước đi (T=256)
-    MAX_GAMES = 800000
+    MAX_GAMES = 400000
     MIN_MOVES_PER_GAME = 30
     MIN_DRAW_MOVES = 60
     CONTEXT_LENGTH = 256
     TRAIN_RATIO = 0.96
     VAL_RATIO = 0.02
 
-    # Siêu tham số kiến trúc Transformer Decoder-only ChessGPT (~23M tham số)
-    EMBED_DIM = 384
+    # Siêu tham số kiến trúc Transformer Decoder-only ChessGPT (~40M tham số)
+    EMBED_DIM = 512
     NUM_HEADS = 8
     NUM_LAYERS = 12
     DROPOUT = 0.1
 
     # Siêu tham số huấn luyện Học sâu (Effective Batch Size = 64 * 4 = 256)
-    BATCH_SIZE = 64
-    GRAD_ACCUM_STEPS = 4
-    LEARNING_RATE = 6e-4
+    BATCH_SIZE = 32
+    GRAD_ACCUM_STEPS = 8
+    LEARNING_RATE = 4e-4
     WEIGHT_DECAY = 0.01
-    EPOCHS = 15
+    EPOCHS = 12
     NUM_WORKERS = 2 if IS_KAGGLE else 0
     PIN_MEMORY = _HAS_CUDA
     DEVICE = "cuda" if _HAS_CUDA else "cpu"
