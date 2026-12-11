@@ -71,7 +71,7 @@ class Config:
     STOCKFISH_PATH = _default_stockfish_path(BASE_DIR)
 
     # Tham số tiền xử lý dữ liệu PGN và độ dài ngữ cảnh chuỗi nước đi (T=256)
-    MAX_GAMES = 400000
+    MAX_GAMES = 800000
     MIN_MOVES_PER_GAME = 30
     MIN_DRAW_MOVES = 60
     CONTEXT_LENGTH = 256
