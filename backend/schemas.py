@@ -1,13 +1,14 @@
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
-# 3 thể thức đồng hồ đếm ngược chính thức của Web Chess Arena
+# Các thể thức đồng hồ của Web Chess Arena (thêm Unlimited cho AI Arena)
 TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
     "standard": {
         "id": "standard",
         "label": "Standard 60+30",
         "initial_sec": 3600,
         "increment_sec": 30,
+        "unlimited": False,
         "description": "Cờ tiêu chuẩn — 60 phút + 30 giây/nước.",
     },
     "rapid": {
@@ -15,6 +16,7 @@ TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
         "label": "Rapid 15+10",
         "initial_sec": 900,
         "increment_sec": 10,
+        "unlimited": False,
         "description": "Cờ nhanh — 15 phút + 10 giây/nước.",
     },
     "blitz": {
@@ -22,7 +24,16 @@ TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
         "label": "Blitz 3+2",
         "initial_sec": 180,
         "increment_sec": 2,
+        "unlimited": False,
         "description": "Cờ chớp — 3 phút + 2 giây/nước.",
+    },
+    "unlimited": {
+        "id": "unlimited",
+        "label": "Unlimited",
+        "initial_sec": 0,
+        "increment_sec": 0,
+        "unlimited": True,
+        "description": "Không giới hạn thời gian — tắt tính năng gợi ý.",
     },
 }
 
@@ -80,7 +91,7 @@ class AnalyzeRequest(BaseModel):
 class CreateRoomRequest(BaseModel):
     time_control: TimeControlLiteral = Field(default="blitz")
     creator_color: ColorChoiceLiteral = Field(default="white")
-    creator_name: str = Field(default="Người chơi 1", max_length=40)
+    creator_name: str = Field(default="Người chơi 1", max_length=18)
 
 class CreateRoomResponse(BaseModel):
     room_id: str

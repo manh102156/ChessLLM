@@ -12,8 +12,8 @@ const CLS_TOOLTIPS = {
   Best: 'Tối ưu — nước đi mạnh nhất hoặc gần như hoàn hảo (mất ≤ 15 cp)',
   Good: 'Tốt — nước đi hợp lý, giữ vững thế trận (mất 16–50 cp)',
   Inaccuracy: 'Thiếu chính xác — hơi yếu, mất một phần lợi thế (mất 51–100 cp)',
-  Mistake: 'Sai lầm — lỗi rõ rệt làm xoay chuyển thế cờ (mất 101–200 cp)',
-  Blunder: 'Sai lầm nghiêm trọng — mất quân hoặc thua thế rõ rệt (mất > 200 cp)',
+  Mistake: 'Sai lầm — lỗi rõ rệt làm xoay chuyển thế cờ (mất 101–250 cp)',
+  Blunder: 'Sai lầm nghiêm trọng — mất quân hoặc thua thế rõ rệt (mất > 250 cp)',
 };
 
 function clamp(v, lo, hi) {
@@ -36,7 +36,7 @@ function evalToWhitePct(evalCp, mateIn) {
   return 50 + (clamped / 600) * 45;
 }
 
-export function initReviewModule({ showToast, switchView }) {
+export function initReviewModule({ showToast, switchView, onGoLobby }) {
   const elLoading = document.getElementById('review-loading');
   const elEmpty = document.getElementById('review-empty');
   const elContent = document.getElementById('review-content');
@@ -166,7 +166,6 @@ export function initReviewModule({ showToast, switchView }) {
     const areaD = `${lineD} L${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)} L${padL},${(padT + plotH).toFixed(1)} Z`;
     const curPt = points[clamp(currentPly, 0, points.length - 1)];
 
-    // Trục số thứ tự nước đi (move numbers) gọn gàng dưới đáy
     const totalMoves = Math.max(1, Math.ceil(plies.length / 2));
     const tickCount = Math.min(5, totalMoves);
     let ticksSvg = '';
@@ -205,7 +204,6 @@ export function initReviewModule({ showToast, switchView }) {
     }
   }
 
-  // Bảng 3 cột (# | ♔ Trắng | ♚ Đen) phân biệt rõ nước đi của hai bên
   function renderMovesTable() {
     elMovesTbody.innerHTML = '';
     const plies = report?.plies || [];
@@ -397,7 +395,8 @@ export function initReviewModule({ showToast, switchView }) {
       renderCounts(elBlackCounts, bs.counts);
 
       renderMovesTable();
-      goToPly(data.plies?.length ? 1 : 0);
+      // Bắt đầu tại thế cờ xuất phát (nước 0), không tự chạy ngay nước 1
+      goToPly(0);
     } catch (err) {
       elLoading.classList.add('hidden');
       elEmpty.classList.remove('hidden');
@@ -417,7 +416,10 @@ export function initReviewModule({ showToast, switchView }) {
     if (autoPlayTimer) startAutoPlay();
   });
   document.getElementById('rev-export-pgn').addEventListener('click', exportPgn);
-  document.getElementById('btn-review-to-lobby').addEventListener('click', () => switchView('lobby'));
+  document.getElementById('btn-review-to-lobby').addEventListener('click', () => {
+    if (onGoLobby) onGoLobby();
+    else switchView('lobby');
+  });
 
   window.addEventListener('keydown', (ev) => {
     const revView = document.getElementById('view-review');

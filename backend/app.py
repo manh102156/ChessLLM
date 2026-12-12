@@ -1,13 +1,16 @@
 import asyncio
+import io
 import os
+import re
 import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import chess
 import chess.engine
+import chess.pgn
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -88,6 +91,54 @@ def _game_over_info(board: chess.Board):
         return True, "1/2-1/2", "fifty_move_rule"
     return False, None, None
 
+_UCI_TOKEN_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?$", re.IGNORECASE)
+
+def _extract_moves_from_pgn_text(raw_pgn: str) -> Tuple[List[str], dict]:
+    cleaned = raw_pgn.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        raise ValueError("Biên bản ván cờ đang trống.")
+
+    # 1) Ưu tiên parser PGN chuẩn của python-chess (hỗ trợ Lichess, Chess.com, comment, biến thể)
+    game = chess.pgn.read_game(io.StringIO(cleaned))
+    if game is not None:
+        uci_moves = [m.uci() for m in game.mainline_moves()]
+        if uci_moves:
+            return uci_moves, dict(game.headers)
+
+    # 2) Fallback cho danh sách nước đi UCI hoặc SAN thuần không có header
+    no_comments = re.sub(r"\{[^}]*\}", " ", cleaned)
+    no_headers = "\n".join(
+        line for line in no_comments.splitlines() if not line.strip().startswith("[")
+    )
+    tokens = [
+        t for t in re.split(r"\s+", no_headers.strip())
+        if t and not re.match(r"^\d+\.+$", t) and t not in ("1-0", "0-1", "1/2-1/2", "*")
+    ]
+    if not tokens:
+        raise ValueError("Không tìm thấy nước đi hợp lệ trong biên bản .pgn.")
+
+    board = chess.Board()
+    parsed_uci: List[str] = []
+    for tok in tokens:
+        tok_clean = re.sub(r"^\d+\.+", "", tok).rstrip("!?")
+        if not tok_clean:
+            continue
+        if _UCI_TOKEN_RE.match(tok_clean):
+            mv = chess.Move.from_uci(tok_clean.lower())
+            if mv not in board.legal_moves:
+                raise ValueError(f"Nước đi UCI không hợp lệ: '{tok_clean}'.")
+        else:
+            try:
+                mv = board.parse_san(tok_clean)
+            except ValueError:
+                raise ValueError(f"Không nhận diện được nước đi '{tok_clean}' trong biên bản.")
+        board.push(mv)
+        parsed_uci.append(mv.uci())
+
+    if not parsed_uci:
+        raise ValueError("Không trích xuất được nước đi hợp lệ từ biên bản.")
+    return parsed_uci, {}
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     STATE.db = GameDB(db_path=str(PROJECT_ROOT / "data" / "chessllm_arena.db"))
@@ -136,11 +187,20 @@ async def health_check():
 @app.get("/api/meta")
 async def get_arena_metadata():
     return {
-        "difficulties": get_public_difficulty_profiles(),
+        "difficulties": [
+            {**d, "label": "Expert"} if (d.get("id") == "advanced" or d.get("label") == "Advanced") else d
+            for d in get_public_difficulty_profiles()
+        ],
         "time_controls": [
             TIME_CONTROLS["standard"],
             TIME_CONTROLS["rapid"],
             TIME_CONTROLS["blitz"],
+        ],
+        "ai_time_controls": [
+            TIME_CONTROLS["standard"],
+            TIME_CONTROLS["rapid"],
+            TIME_CONTROLS["blitz"],
+            TIME_CONTROLS["unlimited"],
         ],
     }
 
@@ -198,7 +258,6 @@ async def api_hint(req: HintRequest):
     t0 = time.perf_counter()
 
     def _compute_tactical_hints():
-        # Kế thừa cơ chế bản Desktop App: nước #1 dùng đúng độ mạnh Tactical AI của ván đấu
         best_move = select_tactical_move(board, STATE.engine, resolved_diff)
         raw_hints = STATE.engine.get_top_legal_moves(
             board, top_k=max(req.top_k + 1, 4), temperature=req.temperature
@@ -295,7 +354,10 @@ async def api_analyze(req: AnalyzeRequest):
             time_per_move=req.time_per_move,
         )
         if req.pgn:
-            return analyzer.analyze_pgn_text(req.pgn)
+            uci_moves, headers = _extract_moves_from_pgn_text(req.pgn)
+            report = analyzer.analyze_uci_moves(uci_moves)
+            report["headers"] = headers
+            return report
         return analyzer.analyze_uci_moves(req.moves or [])
 
     assert STATE.analyze_sem is not None
@@ -420,7 +482,6 @@ async def api_delete_game(game_id: str):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy ván đấu '{game_id}'.")
     return {"id": game_id, "status": "deleted"}
 
-# Phục vụ Frontend Web (Phase 4) trên cùng cổng 8000 khi thư mục frontend/ sẵn sàng
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
