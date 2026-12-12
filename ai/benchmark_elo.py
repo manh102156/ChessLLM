@@ -228,7 +228,7 @@ def main():
     parser.add_argument("--vocab", type=str, default=Config.VOCAB_PATH)
     parser.add_argument(
         "--difficulty",
-        choices=["beginner", "amateur", "club", "max", "pure_llm", "pure_search"],
+        choices=["beginner", "casual", "amateur", "club", "advanced", "master", "gm", "max", "pure_llm", "llm_guarded", "pure_search"],
         default="max",
     )
     parser.add_argument("--games", type=int, default=20, help="Số ván mỗi mốc Stockfish (nên dùng 20-40)")

@@ -1312,8 +1312,7 @@ EXPORT_API int search_best_move(
             iter_best_adj = -INF_SCORE;
             iter_best_raw = -INF_SCORE;
 
-            // a = best adjusted score (raw + policy_bonus) found so far in this iteration
-            int a = alpha;
+                int a = alpha;
             for (size_t i = 0; i < root_moves.size(); ++i) {
                 Move m = root_moves[i];
                 int bonus = get_bonus(m);
@@ -1330,8 +1329,7 @@ EXPORT_API int search_best_move(
                     raw_sc = -G_SEARCHER.negamax(b, depth - 1, -w_beta, -w_alpha, 1, true);
                     is_exact_beat = true;
                 } else {
-                    // Fold policy bonus into the zero-window threshold so fail-lows NEVER overwrite best_move
-                    int thresh = (std::abs(a) < MATE_THRESH) ? (a - bonus) : a;
+                        int thresh = (std::abs(a) < MATE_THRESH) ? (a - bonus) : a;
                     raw_sc = -G_SEARCHER.negamax(b, depth - 1, -thresh - 1, -thresh, 1, true);
                     if (!G_SEARCHER.stop && raw_sc > thresh) {
                         int w_beta = (std::abs(beta) < MATE_THRESH) ? (beta - bonus) : beta;
@@ -1374,7 +1372,6 @@ EXPORT_API int search_best_move(
         completed_score = iter_best_raw;
         completed_depth = depth;
 
-        // Move PV to front of root_moves for next iteration (keeping remaining policy order intact)
         auto it = std::find(root_moves.begin(), root_moves.end(), completed_best);
         if (it != root_moves.end() && it != root_moves.begin()) {
             std::rotate(root_moves.begin(), it, it + 1);
@@ -1391,6 +1388,152 @@ EXPORT_API int search_best_move(
     std::string best_uci = move_to_uci(completed_best);
     std::strcpy(out_uci, best_uci.c_str());
     if (out_score_cp) *out_score_cp = completed_score;
+    if (out_depth_reached) *out_depth_reached = completed_depth;
+    if (out_nodes) *out_nodes = G_SEARCHER.nodes;
+    return 0;
+}
+
+EXPORT_API int score_root_moves(
+    const char* root_fen,
+    const char* history_uci,
+    int max_depth,
+    int time_ms,
+    int blunder_margin_cp,
+    char* out_scores_buf,
+    int buf_size,
+    int* out_depth_reached,
+    uint64_t* out_nodes
+) {
+    using namespace chess_core;
+    init_tables();
+
+    if (!root_fen || !out_scores_buf || buf_size < 16) return -1;
+    out_scores_buf[0] = '\0';
+    if (out_depth_reached) *out_depth_reached = 0;
+    if (out_nodes) *out_nodes = 0;
+
+    Board b;
+    if (!b.set_fen(root_fen)) return -2;
+
+    if (history_uci && history_uci[0]) {
+        std::istringstream iss(history_uci);
+        std::string mv_str;
+        while (iss >> mv_str) {
+            if (!b.push_uci(mv_str)) return -3;
+        }
+    }
+
+    MoveList pseudo;
+    b.gen_pseudo_moves(pseudo, false);
+    std::vector<Move> root_moves;
+    root_moves.reserve(pseudo.count);
+
+    for (int i = 0; i < pseudo.count; ++i) {
+        Undo u;
+        if (b.make_move(pseudo.moves[i], u)) {
+            MoveList opp_ml;
+            b.gen_pseudo_moves(opp_ml, false);
+            bool opp_has_legal = false;
+            for (int j = 0; j < opp_ml.count; ++j) {
+                Undo u2;
+                if (b.make_move(opp_ml.moves[j], u2)) {
+                    b.unmake_move(opp_ml.moves[j], u2);
+                    opp_has_legal = true;
+                    break;
+                }
+            }
+            bool is_mate = !opp_has_legal && b.in_check(b.side);
+            b.unmake_move(pseudo.moves[i], u);
+            if (is_mate) {
+                std::string res = move_to_uci(pseudo.moves[i]) + ":" + std::to_string(MATE_SCORE - 1);
+                if (static_cast<int>(res.size()) < buf_size) {
+                    std::strcpy(out_scores_buf, res.c_str());
+                }
+                if (out_depth_reached) *out_depth_reached = 1;
+                if (out_nodes) *out_nodes = static_cast<uint64_t>(i + 1);
+                return 0;
+            }
+            root_moves.push_back(pseudo.moves[i]);
+        }
+    }
+
+    if (root_moves.empty()) return -4;
+    if (root_moves.size() == 1) {
+        std::string res = move_to_uci(root_moves[0]) + ":0";
+        if (static_cast<int>(res.size()) < buf_size) {
+            std::strcpy(out_scores_buf, res.c_str());
+        }
+        if (out_depth_reached) *out_depth_reached = 1;
+        if (out_nodes) *out_nodes = 1;
+        return 0;
+    }
+
+    G_SEARCHER.reset(time_ms);
+    max_depth = std::clamp(max_depth, 1, 8);
+    int margin = std::max(0, blunder_margin_cp);
+
+    std::vector<std::pair<Move, int>> completed_scores;
+    completed_scores.reserve(root_moves.size());
+    for (Move m : root_moves) completed_scores.push_back({m, 0});
+    int completed_depth = 0;
+
+    for (int depth = 1; depth <= max_depth; ++depth) {
+        G_SEARCHER.allow_timeout = (depth >= 2);
+        std::vector<std::pair<Move, int>> iter_scores;
+        iter_scores.reserve(root_moves.size());
+        int best_sc = -INF_SCORE;
+
+        for (size_t i = 0; i < root_moves.size(); ++i) {
+            Move m = root_moves[i];
+            Undo u;
+            b.make_move(m, u);
+
+            int sc;
+            if (i == 0 || margin >= 5000) {
+                sc = -G_SEARCHER.negamax(b, depth - 1, -INF_SCORE, INF_SCORE, 1, true);
+            } else {
+                int cutoff = (best_sc > -MATE_THRESH) ? (best_sc - margin - 15) : -INF_SCORE;
+                sc = -G_SEARCHER.negamax(b, depth - 1, -INF_SCORE, -cutoff + 1, 1, true);
+                if (!G_SEARCHER.stop && sc < cutoff) {
+                    sc = cutoff - 1;
+                }
+            }
+            b.unmake_move(m, u);
+            if (G_SEARCHER.stop) break;
+
+            if (sc > best_sc) best_sc = sc;
+            iter_scores.push_back({m, sc});
+        }
+
+        if (G_SEARCHER.stop || iter_scores.size() != root_moves.size()) break;
+
+        std::stable_sort(iter_scores.begin(), iter_scores.end(), [](const auto& a, const auto& b_it) {
+            return a.second > b_it.second;
+        });
+        completed_scores = iter_scores;
+        completed_depth = depth;
+        root_moves.clear();
+        for (const auto& kv : completed_scores) root_moves.push_back(kv.first);
+
+        if (std::abs(completed_scores[0].second) >= MATE_THRESH) break;
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - G_SEARCHER.start_tp)
+                           .count();
+        if (elapsed * 100 >= G_SEARCHER.time_limit_ms * 75) break;
+    }
+
+    std::ostringstream oss;
+    for (size_t i = 0; i < completed_scores.size(); ++i) {
+        if (i > 0) oss << ',';
+        oss << move_to_uci(completed_scores[i].first) << ':' << completed_scores[i].second;
+    }
+    std::string out_str = oss.str();
+    if (static_cast<int>(out_str.size()) >= buf_size) {
+        out_str.resize(buf_size - 1);
+        size_t last_comma = out_str.rfind(',');
+        if (last_comma != std::string::npos) out_str.resize(last_comma);
+    }
+    std::strcpy(out_scores_buf, out_str.c_str());
     if (out_depth_reached) *out_depth_reached = completed_depth;
     if (out_nodes) *out_nodes = G_SEARCHER.nodes;
     return 0;

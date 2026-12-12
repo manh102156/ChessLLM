@@ -1,7 +1,7 @@
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
-# Các thể thức đồng hồ của Web Chess Arena (thêm Unlimited cho AI Arena)
+# Bảng cấu hình các thể thức đồng hồ của Web Chess Arena
 TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
     "standard": {
         "id": "standard",

@@ -139,7 +139,7 @@ class GameDB:
             "FROM games "
         )
         params: list = []
-        if mode in ("ai", "pvp"):
+        if mode in ("ai", "pvp", "sf_vs_llm"):
             query += "WHERE mode = ? "
             params.append(mode)
         query += "ORDER BY created_at DESC LIMIT ? OFFSET ?"

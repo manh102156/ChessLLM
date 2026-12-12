@@ -19,7 +19,7 @@
 </head>
 
 <body class="is-lobby">
-  <!-- Top Navbar (ẩn ở Sảnh Puzzle, hiện ở Phòng đấu / Phân tích) -->
+  <!-- Thanh điều hướng trên cùng -->
   <header class="topbar" id="app-topbar">
     <div class="brand" id="brand-home" title="ChessLLM Arena">
       <span class="brand-icon">♞</span>
@@ -41,7 +41,7 @@
   </header>
 
   <main class="container">
-    <!-- MÀN HÌNH 1: SẢNH PUZZLE 4x3 CHÍNH GIỮA MÀN HÌNH -->
+    <!-- Màn hình sảnh Puzzle 4x3 -->
     <section id="view-lobby" class="view active">
       <div class="puzzle-lobby">
         <div class="puzzle-bg-grid" aria-hidden="true"></div>
@@ -56,7 +56,7 @@
           </svg>
         </button>
 
-        <!-- Khối trung tâm: bàn cờ 4x3 nằm chính giữa màn hình, tiêu đề nổi phía trên -->
+        <!-- Khối trung tâm sảnh -->
         <div class="puzzle-center-anchor">
           <div class="puzzle-hero">
             <div class="puzzle-brand-lockup">
@@ -102,7 +102,7 @@
                 <div class="pz-sq pz-light" data-row="2" data-col="3"></div>
               </div>
 
-              <!-- Ô ẩn ngoài bàn cờ: Tượng Đen trên đường chéo 45° từ Mã Trắng -->
+              <!-- Ô ẩn mở chế độ Lab -->
               <button type="button" class="pz-sniper-slot" id="pz-sniper-slot" aria-label="Ô bí ẩn">
                 <piece class="pz-piece black bishop" id="pz-sniper-piece"></piece>
                 <span class="pz-label pz-label--lab">Lab</span>

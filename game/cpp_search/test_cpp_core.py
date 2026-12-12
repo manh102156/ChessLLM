@@ -35,6 +35,18 @@ def load_cpp_lib():
         ctypes.POINTER(ctypes.c_uint64), # out_nodes
     ]
     lib.search_best_move.restype = ctypes.c_int
+    lib.score_root_moves.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.score_root_moves.restype = ctypes.c_int
     return lib
 
 def call_search(
@@ -157,6 +169,35 @@ def test_selfplay_consistency(lib):
     print(f"  - Hoàn thành {len(b.move_stack)} plies hợp lệ tuyệt đối! Kết quả: {b.result(claim_draw=True)}")
     print("  => Self-play Consistency PASS!\n")
 
+def test_score_root_moves(lib):
+    print("[Test 6] Root Move Blunder Filter (score_root_moves)...")
+    b = chess.Board("rnb1kbnr/ppp2ppp/8/3qp3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 4")
+    buf = ctypes.create_string_buffer(4096)
+    depth = ctypes.c_int(0)
+    nodes = ctypes.c_uint64(0)
+    t0 = time.perf_counter()
+    rc = lib.score_root_moves(
+        b.fen().encode("utf-8"),
+        b"",
+        4,
+        120,
+        40,
+        buf,
+        4096,
+        ctypes.byref(depth),
+        ctypes.byref(nodes),
+    )
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    assert rc == 0, f"score_root_moves failed rc={rc}"
+    raw = buf.value.decode("utf-8")
+    scores = {k: int(v) for k, v in (item.split(":") for item in raw.split(",") if ":" in item)}
+    assert "e4d5" in scores, "Thiếu nước bắt Hậu e4d5"
+    best_sc = max(scores.values())
+    safe = [u for u, s in scores.items() if s >= best_sc - 40]
+    assert "e4d5" in safe and "f3d5" not in safe, f"Lọc blunder sai: safe={safe}"
+    print(f"  - Safe moves: {safe} | Best: {best_sc} cp | Depth: {depth.value} | Time: {dt_ms:.1f} ms")
+    print("  => Blunder Filter PASS!\n")
+
 if __name__ == "__main__":
     try:
         lib = load_cpp_lib()
@@ -165,9 +206,8 @@ if __name__ == "__main__":
         test_tactics(lib)
         test_timeout_stress(lib)
         test_selfplay_consistency(lib)
-        print("=====================================================")
-        print("TAT CA 5/5 BAI TEST LOI C++ DA PASS HOAN HAO!")
-        print("=====================================================")
+        test_score_root_moves(lib)
+        print("TAT CA 6/6 BAI TEST LOI C++ DA PASS HOAN HAO!")
     except Exception as e:
         print(f"TEST FAILED: {e}", file=sys.stderr)
         sys.exit(1)

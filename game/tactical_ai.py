@@ -15,7 +15,7 @@ DIFFICULTY_PROFILES = {
         "label": "Beginner",
         "elo_target": 1200,
         "elo_estimate": "~1200",
-        "description": "Thuần ChessGPT 23M, đi đúng luật tự nhiên, phù hợp người mới.",
+        "description": "Thuần ChessGPT, đi đúng luật tự nhiên, phù hợp người mới.",
         "temperature": 1.00,
         "top_k": 6,
         "search_mode": "none",
@@ -29,13 +29,14 @@ DIFFICULTY_PROFILES = {
         "label": "Casual",
         "elo_target": 1500,
         "elo_estimate": "~1500",
-        "description": "ChessGPT kết hợp tìm kiếm nông 1-ply + Quiescence, biết bắt quân cơ bản.",
-        "temperature": 0.65,
-        "top_k": 6,
-        "search_mode": "cpp_hybrid",
-        "max_depth": 1,
-        "time_budget": 0.03,
-        "policy_weight_cp": 30,
+        "description": "ChessGPT chọn nước chính, C++ lọc blunder nặng (2-ply, ngưỡng 1.4 tốt).",
+        "temperature": 0.70,
+        "top_k": 20,
+        "search_mode": "llm_guarded",
+        "max_depth": 2,
+        "blunder_margin_cp": 140,
+        "time_budget": 0.04,
+        "policy_weight_cp": 0,
         "public": True,
     },
     "club": {
@@ -43,27 +44,29 @@ DIFFICULTY_PROFILES = {
         "label": "Club",
         "elo_target": 1800,
         "elo_estimate": "~1800",
-        "description": "Tìm kiếm 2-ply + Quiescence, tránh treo quân và phản đòn sắc bén.",
+        "description": "ChessGPT quyết định nước đi trong vùng an toàn 3-ply (ngưỡng 0.8 tốt).",
         "temperature": 0.35,
-        "top_k": 8,
-        "search_mode": "cpp_hybrid",
-        "max_depth": 2,
+        "top_k": 24,
+        "search_mode": "llm_guarded",
+        "max_depth": 3,
+        "blunder_margin_cp": 80,
         "time_budget": 0.06,
-        "policy_weight_cp": 25,
+        "policy_weight_cp": 0,
         "public": True,
     },
     "advanced": {
         "id": "advanced",
-        "label": "Advanced",
+        "label": "Expert",
         "elo_target": 2100,
         "elo_estimate": "~2100",
-        "description": "Tìm kiếm 4-ply + PeSTO, đánh trung cuộc và chiến thuật tầm kiện tướng dự bị.",
-        "temperature": 0.25,
-        "top_k": 10,
-        "search_mode": "cpp_hybrid",
+        "description": "ChessGPT dẫn dắt chiến lược, C++ chặn blunder 4-ply (ngưỡng 0.4 tốt).",
+        "temperature": 0.20,
+        "top_k": 28,
+        "search_mode": "llm_guarded",
         "max_depth": 4,
+        "blunder_margin_cp": 40,
         "time_budget": 0.12,
-        "policy_weight_cp": 25,
+        "policy_weight_cp": 0,
         "public": True,
     },
     "master": {
@@ -71,7 +74,7 @@ DIFFICULTY_PROFILES = {
         "label": "Master",
         "elo_target": 2400,
         "elo_estimate": "~2400",
-        "description": "Tìm kiếm 6-ply + ChessGPT Policy Ordering, áp lực tàn cuộc mạnh.",
+        "description": "Hệ lai 6-ply + ChessGPT Policy Ordering, áp lực tàn cuộc mạnh.",
         "temperature": 0.18,
         "top_k": 12,
         "search_mode": "cpp_hybrid",
@@ -100,12 +103,27 @@ DIFFICULTY_PROFILES = {
         "label": "Ablation: Pure ChessGPT",
         "elo_target": 1115,
         "elo_estimate": "~1115",
-        "description": "Chỉ ChessGPT 23M (greedy, không search).",
+        "description": "Chỉ ChessGPT (greedy, không search).",
         "temperature": 0.15,
         "top_k": 1,
         "search_mode": "greedy_llm",
         "max_depth": 0,
         "time_budget": 0.03,
+        "policy_weight_cp": 0,
+        "public": False,
+    },
+    "llm_guarded": {
+        "id": "llm_guarded",
+        "label": "Ablation: ChessGPT + Guardrail",
+        "elo_target": 2100,
+        "elo_estimate": "~2100",
+        "description": "ChessGPT chọn nước 100% trong tập an toàn (C++ 4-ply chỉ chặn blunder ±40cp).",
+        "temperature": 0.15,
+        "top_k": 32,
+        "search_mode": "llm_guarded",
+        "max_depth": 4,
+        "blunder_margin_cp": 40,
+        "time_budget": 0.12,
         "policy_weight_cp": 0,
         "public": False,
     },
@@ -125,7 +143,7 @@ DIFFICULTY_PROFILES = {
     },
 }
 
-# Bí danh tương thích ngược với script cũ (benchmark_elo.py, gui.py)
+# Bí danh ánh xạ tên cấp độ tương thích cho công cụ dòng lệnh
 DIFFICULTY_ALIASES = {
     "amateur": "casual",
     "max": "gm",
@@ -149,13 +167,12 @@ def get_public_difficulty_profiles() -> list:
         for k in order
     ]
 
-# =
 # Cầu nối ctypes an toàn đa luồng tới lõi C++ (search_core.dll / .so)
-# =
 class _CppSearchBridge:
     def __init__(self):
         self._lock = threading.Lock()
         self._lib = None
+        self._has_root_scorer = False
         self._load_error = None
         self._try_load()
 
@@ -181,6 +198,20 @@ class _CppSearchBridge:
                 ctypes.POINTER(ctypes.c_uint64),
             ]
             lib.search_best_move.restype = ctypes.c_int
+            self._has_root_scorer = hasattr(lib, "score_root_moves")
+            if self._has_root_scorer:
+                lib.score_root_moves.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_uint64),
+                ]
+                lib.score_root_moves.restype = ctypes.c_int
             self._lib = lib
             self._load_error = None
         except Exception as exc:
@@ -245,14 +276,59 @@ class _CppSearchBridge:
             return None
         return mv
 
+    def score_root_moves(
+        self,
+        board: chess.Board,
+        max_depth: int,
+        time_ms: int,
+        blunder_margin_cp: int,
+    ):
+        if self._lib is None or not self._has_root_scorer:
+            return None
+
+        root_fen = board.root().fen()
+        history_uci = " ".join(m.uci() for m in board.move_stack)
+        out_buf = ctypes.create_string_buffer(4096)
+        out_depth = ctypes.c_int(0)
+        out_nodes = ctypes.c_uint64(0)
+
+        with self._lock:
+            rc = self._lib.score_root_moves(
+                root_fen.encode("utf-8"),
+                history_uci.encode("utf-8"),
+                int(max_depth),
+                int(max(1, time_ms)),
+                int(max(0, blunder_margin_cp)),
+                out_buf,
+                4096,
+                ctypes.byref(out_depth),
+                ctypes.byref(out_nodes),
+            )
+
+        if rc != 0:
+            return None
+
+        raw = out_buf.value.decode("utf-8", errors="ignore").strip()
+        if not raw:
+            return None
+
+        scores = {}
+        for item in raw.split(","):
+            if ":" not in item:
+                continue
+            uci, sc_str = item.split(":", 1)
+            try:
+                scores[uci.strip().lower()] = int(sc_str)
+            except ValueError:
+                continue
+        return scores if scores else None
+
 _CPP_BRIDGE = _CppSearchBridge()
 
 def is_cpp_search_available() -> bool:
     return _CPP_BRIDGE.available
 
-# =
 # Dự phòng Python v2 (PeSTO + Iterative Deepening Alpha-Beta) nếu chưa build C++
-# =
 _MG_PAWN = [
       0,   0,   0,   0,   0,   0,   0,   0,
     -35,  -1, -20, -23, -15,  24,  38, -22,
@@ -783,6 +859,73 @@ def _select_greedy_llm_move(board: chess.Board, engine, temperature: float = 0.1
         return next(iter(board.legal_moves), None)
     return chess.Move.from_uci(candidates[0][0])
 
+# Cơ chế LLM-First + Blunder Filter: C++ chỉ loại nước blunder, LLM quyết định nước đi trong vùng an toàn
+def _select_llm_guarded_move(
+    board: chess.Board,
+    engine,
+    max_depth: int,
+    time_budget: float,
+    blunder_margin_cp: int,
+    top_k: int,
+    temperature: float,
+    allow_sampling: bool = False,
+):
+    legal_moves = list(board.legal_moves)
+    if not legal_moves:
+        return None
+    if len(legal_moves) == 1:
+        return legal_moves[0]
+
+    llm_candidates = engine.get_top_legal_moves(board, top_k=max(top_k, len(legal_moves)), temperature=temperature)
+    prob_map = {uci: prob for uci, _, prob in llm_candidates}
+
+    scores = None
+    if _CPP_BRIDGE.available:
+        scores = _CPP_BRIDGE.score_root_moves(
+            board=board,
+            max_depth=max_depth,
+            time_ms=int(round(time_budget * 1000)),
+            blunder_margin_cp=blunder_margin_cp,
+        )
+
+    if scores:
+        best_sc = max(scores.values())
+        safe_ucis = [
+            uci for uci, sc in scores.items()
+            if sc >= best_sc - blunder_margin_cp
+        ]
+        valid_safe = []
+        for uci in safe_ucis:
+            try:
+                mv = chess.Move.from_uci(uci)
+                if mv in board.legal_moves:
+                    valid_safe.append((mv, prob_map.get(uci, 0.0), scores[uci]))
+            except ValueError:
+                continue
+
+        if valid_safe:
+            if allow_sampling and len(valid_safe) > 1:
+                valid_safe.sort(key=lambda item: (item[1], item[2]), reverse=True)
+                pool = valid_safe[:4]
+                weights = [max(item[1], 0.02) for item in pool]
+                return random.choices([item[0] for item in pool], weights=weights, k=1)[0]
+            best_item = max(valid_safe, key=lambda item: (item[1], item[2]))
+            return best_item[0]
+
+    # Dự phòng khi chưa biên dịch lại DLL hoặc không có C++
+    if _CPP_BRIDGE.available:
+        mv = _CPP_BRIDGE.search(
+            board=board,
+            prob_map=prob_map,
+            max_depth=max_depth,
+            time_ms=int(round(time_budget * 1000)),
+            policy_weight_cp=max(30, blunder_margin_cp // 2),
+        )
+        if mv is not None:
+            return mv
+    searcher = _HybridSearcher(time_budget=time_budget, max_depth=min(max_depth, 4))
+    return searcher.search(board, prob_map, policy_weight_cp=max(30, blunder_margin_cp // 2))
+
 # Hàm điều phối chọn nước đi cho 6 mức độ khó (beginner | casual | club | advanced | master | gm)
 def select_tactical_move(
     board: chess.Board,
@@ -801,6 +944,18 @@ def select_tactical_move(
         return _select_beginner_move(board, engine, top_k=top_k, temperature=temp)
     if mode == "greedy_llm":
         return _select_greedy_llm_move(board, engine, temperature=temp)
+    if mode == "llm_guarded":
+        budget = time_budget if time_budget is not None else profile["time_budget"]
+        return _select_llm_guarded_move(
+            board=board,
+            engine=engine,
+            max_depth=profile.get("max_depth", 3),
+            time_budget=budget,
+            blunder_margin_cp=profile.get("blunder_margin_cp", 80),
+            top_k=top_k,
+            temperature=temp,
+            allow_sampling=(resolved == "casual"),
+        )
 
     budget = time_budget if time_budget is not None else profile["time_budget"]
     max_depth = profile.get("max_depth", 10)
@@ -827,6 +982,6 @@ def select_tactical_move(
         if mv is not None:
             return mv
 
-    # Fallback tự động sang Python v2 nếu chưa biên dịch search_core.dll/.so
+    # Tự động chuyển sang bộ tìm kiếm Python khi chưa có thư viện C++
     searcher = _HybridSearcher(time_budget=budget, max_depth=min(max_depth, 6))
     return searcher.search(board, prob_map, policy_weight_cp=eff_policy_weight)

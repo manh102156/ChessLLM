@@ -1,17 +1,19 @@
 import os
 import glob
 import json
+import math
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, Sampler
 import chess.pgn
 from tqdm import tqdm
 
 from config import Config
 from ai.tokenizer import ChessTokenizer
 
-# Tìm toàn bộ file .pgn (hỗ trợ cả thư mục con khi Kaggle tự giải nén file .zip)
+# Tìm toàn bộ file .pgn (hỗ trợ cả thư mục con khi Kaggle tự giải nén)
 def find_pgn_files(data_dir: str) -> list:
     pgn_files = sorted(glob.glob(os.path.join(data_dir, "**", "*.pgn"), recursive=True))
     if not pgn_files:
@@ -21,18 +23,46 @@ def find_pgn_files(data_dir: str) -> list:
     return pgn_files
 
 # Kiểm tra ván cờ có đạt tiêu chuẩn chất lượng huấn luyện hay không
-def _is_valid_game(game, min_moves: int, min_draw_moves: int) -> bool:
+def _is_valid_game(game) -> bool:
     res = game.headers.get("Result", "*")
     if res not in ("1-0", "0-1", "1/2-1/2"):
         return False
-
     termination = game.headers.get("Termination", "").lower()
     if "time forfeit" in termination or "abandoned" in termination:
         return False
-
     return True
 
-# Đọc tuần tự các file .pgn, mã hóa ngay sang mảng nhị phân uint16 để tiết kiệm RAM
+# Tiền xử lý song song 1 file PGN sang tệp nhị phân tạm uint16
+def _process_single_pgn(args):
+    pgn_path, vocab_path, out_bin_path, min_moves, min_draw_moves, limit = args
+    tokenizer = ChessTokenizer.load(vocab_path)
+    offsets = [0]
+    total_tokens = 0
+    count = 0
+    with open(pgn_path, "r", encoding="utf-8", errors="ignore") as f, open(out_bin_path, "wb") as bf:
+        while count < limit:
+            try:
+                game = chess.pgn.read_game(f)
+            except Exception:
+                continue
+            if game is None:
+                break
+            if not _is_valid_game(game):
+                continue
+            res = game.headers.get("Result", "*")
+            uci_moves = [move.uci() for move in game.mainline_moves()]
+            if res in ("1-0", "0-1") and len(uci_moves) < min_moves:
+                continue
+            if res == "1/2-1/2" and len(uci_moves) < min_draw_moves:
+                continue
+            arr = np.asarray(tokenizer.encode_game(uci_moves), dtype=np.uint16)
+            bf.write(arr.tobytes())
+            total_tokens += len(arr)
+            offsets.append(total_tokens)
+            count += 1
+    return os.path.basename(pgn_path), out_bin_path, offsets, count, total_tokens
+
+# Đọc song song hoặc tuần tự các file .pgn và mã hóa sang mảng nhị phân uint16 tiết kiệm RAM
 def build_memmap_dataset(
     data_dir: str = Config.DATA_DIR,
     output_dir: str = Config.PROCESSED_DIR,
@@ -40,12 +70,12 @@ def build_memmap_dataset(
     min_moves: int = Config.MIN_MOVES_PER_GAME,
     min_draw_moves: int = Config.MIN_DRAW_MOVES,
     force_rebuild: bool = False,
+    num_proc: int = 0,
 ):
     Config.ensure_dirs()
     meta_path = os.path.join(output_dir, "meta.json")
     vocab_path = os.path.join(output_dir, "vocab.json")
 
-    # Nếu đã có sẵn bộ dữ liệu memmap (ví dụ gắn từ Output của Notebook 1 trên Kaggle) thì dùng thẳng
     if os.path.exists(meta_path) and os.path.exists(vocab_path) and not force_rebuild:
         tokenizer = ChessTokenizer.load(vocab_path)
         with open(meta_path, "r", encoding="utf-8") as f:
@@ -75,53 +105,87 @@ def build_memmap_dataset(
     total_tokens = 0
     file_stats = []
 
-    with open(staging_bin_path, "wb") as bin_f:
-        for pgn_path in pgn_files:
-            fname = os.path.basename(pgn_path)
-            file_count = 0
-
-            with open(pgn_path, "r", encoding="utf-8", errors="ignore") as f:
-                pbar = tqdm(desc=f"Đang đọc {fname}", unit=" ván", leave=False)
-                while total_games < max_games:
-                    try:
-                        game = chess.pgn.read_game(f)
-                    except Exception:
-                        continue
-                    if game is None:
-                        break
-                    if not _is_valid_game(game, min_moves, min_draw_moves):
-                        continue
-
-                    res = game.headers.get("Result", "*")
-                    uci_moves = [move.uci() for move in game.mainline_moves()]
-                    if res in ("1-0", "0-1") and len(uci_moves) < min_moves:
-                        continue
-                    if res == "1/2-1/2" and len(uci_moves) < min_draw_moves:
-                        continue
-
-                    token_ids = tokenizer.encode_game(uci_moves)
-                    arr = np.asarray(token_ids, dtype=np.uint16)
-                    bin_f.write(arr.tobytes())
-
-                    total_tokens += len(arr)
-                    offsets.append(total_tokens)
-                    total_games += 1
-                    file_count += 1
-                    pbar.update(1)
-                pbar.close()
-
-            file_stats.append({"file": fname, "games": file_count})
-            print(
-                f"Đã đọc: {fname} | Hợp lệ: {file_count:,} ván "
-                f"(Tích lũy: {total_games:,}/{max_games:,})"
+    workers = num_proc if num_proc > 0 else min(len(pgn_files), max(1, (os.cpu_count() or 2)))
+    if len(pgn_files) > 1 and workers > 1:
+        tasks = [
+            (
+                p,
+                vocab_path,
+                os.path.join(output_dir, f"_part_{idx}.bin"),
+                min_moves,
+                min_draw_moves,
+                max_games,
             )
-            if total_games >= max_games:
-                break
+            for idx, p in enumerate(pgn_files)
+        ]
+        with open(staging_bin_path, "wb") as bin_f, ProcessPoolExecutor(max_workers=workers) as ex:
+            for fname, part_path, part_offsets, part_count, _ in ex.map(_process_single_pgn, tasks):
+                if total_games >= max_games:
+                    if os.path.exists(part_path):
+                        os.remove(part_path)
+                    continue
+                take = min(part_count, max_games - total_games)
+                take_tokens = int(part_offsets[take])
+                with open(part_path, "rb") as pf:
+                    remaining = take_tokens * 2
+                    while remaining > 0:
+                        chunk = pf.read(min(8 * 1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        bin_f.write(chunk)
+                        remaining -= len(chunk)
+                for i in range(1, take + 1):
+                    offsets.append(total_tokens + int(part_offsets[i]))
+                total_tokens += take_tokens
+                total_games += take
+                file_stats.append({"file": fname, "games": take})
+                print(
+                    f"Đã đọc: {fname} | Hợp lệ: {take:,} ván "
+                    f"(Tích lũy: {total_games:,}/{max_games:,})"
+                )
+                if os.path.exists(part_path):
+                    os.remove(part_path)
+    else:
+        with open(staging_bin_path, "wb") as bin_f:
+            for pgn_path in pgn_files:
+                fname = os.path.basename(pgn_path)
+                file_count = 0
+                with open(pgn_path, "r", encoding="utf-8", errors="ignore") as f:
+                    pbar = tqdm(desc=f"Đang đọc {fname}", unit=" ván", leave=False)
+                    while total_games < max_games:
+                        try:
+                            game = chess.pgn.read_game(f)
+                        except Exception:
+                            continue
+                        if game is None:
+                            break
+                        if not _is_valid_game(game):
+                            continue
+                        res = game.headers.get("Result", "*")
+                        uci_moves = [move.uci() for move in game.mainline_moves()]
+                        if res in ("1-0", "0-1") and len(uci_moves) < min_moves:
+                            continue
+                        if res == "1/2-1/2" and len(uci_moves) < min_draw_moves:
+                            continue
+                        arr = np.asarray(tokenizer.encode_game(uci_moves), dtype=np.uint16)
+                        bin_f.write(arr.tobytes())
+                        total_tokens += len(arr)
+                        offsets.append(total_tokens)
+                        total_games += 1
+                        file_count += 1
+                        pbar.update(1)
+                    pbar.close()
+                file_stats.append({"file": fname, "games": file_count})
+                print(
+                    f"Đã đọc: {fname} | Hợp lệ: {file_count:,} ván "
+                    f"(Tích lũy: {total_games:,}/{max_games:,})"
+                )
+                if total_games >= max_games:
+                    break
 
     if total_games == 0:
         raise ValueError("Không trích xuất được ván cờ hợp lệ nào từ các file .pgn.")
 
-    # Xáo trộn chỉ mục ván cờ cố định theo SEED và tách thành 3 tập Train / Val / Test trên ổ cứng
     offsets_arr = np.asarray(offsets, dtype=np.int64)
     rng = np.random.default_rng(Config.SEED)
     perm = rng.permutation(total_games)
@@ -134,7 +198,6 @@ def build_memmap_dataset(
         "test": perm[n_train + n_val :],
     }
 
-    # Đọc tuần tự bằng file handle thường (uint16 = 2 byte/token) để tự đóng sạch handle trên Windows
     split_counts = {}
     with open(staging_bin_path, "rb") as src_f:
         for split_name, idxs in split_indices.items():
@@ -142,7 +205,6 @@ def build_memmap_dataset(
             off_path = os.path.join(output_dir, f"{split_name}_offsets.npy")
             s_offsets = [0]
             s_total = 0
-
             with open(tok_path, "wb") as out_f:
                 for g_idx in tqdm(idxs, desc=f"Ghi tập {split_name}", leave=False):
                     start = int(offsets_arr[g_idx])
@@ -151,7 +213,6 @@ def build_memmap_dataset(
                     out_f.write(src_f.read((end - start) * 2))
                     s_total += end - start
                     s_offsets.append(s_total)
-
             np.save(off_path, np.asarray(s_offsets, dtype=np.int64))
             split_counts[split_name] = int(len(idxs))
 
@@ -161,6 +222,7 @@ def build_memmap_dataset(
     meta = {
         "total_games": total_games,
         "total_tokens": total_tokens,
+        "avg_tokens_per_game": round(total_tokens / max(total_games, 1), 1),
         "vocab_size": tokenizer.vocab_size,
         "context_length": Config.CONTEXT_LENGTH,
         "seed": Config.SEED,
@@ -171,12 +233,13 @@ def build_memmap_dataset(
         json.dump(meta, f, indent=2, ensure_ascii=False)
 
     print(
-        f"Hoàn tất tiền xử lý memmap: {total_games:,} ván ({total_tokens:,} token) | "
+        f"Hoàn tất tiền xử lý memmap: {total_games:,} ván ({total_tokens:,} token, "
+        f"TB {meta['avg_tokens_per_game']} token/ván) | "
         f"Train: {split_counts['train']:,} | Val: {split_counts['val']:,} | Test: {split_counts['test']:,}"
     )
     return tokenizer, meta
 
-# Lớp Dataset PyTorch đọc trực tiếp từ numpy.memmap theo chỉ mục (tốn rất ít RAM, an toàn với multi-worker)
+# Lớp Dataset PyTorch đọc chuỗi độ dài thật từ numpy.memmap để tránh lãng phí FLOPs do padding tĩnh
 class ChessMemmapDataset(Dataset):
     def __init__(
         self,
@@ -191,14 +254,22 @@ class ChessMemmapDataset(Dataset):
         self.pad_id = pad_id
         self._memmap = None
 
-        # Mỗi ván luôn lấy cửa sổ đầu (<BOS>...), lấy thêm cửa sổ cuối nếu ván dài hơn context_length + 32
-        self.indices = []
+        # Tính trước mảng vị trí đọc và độ dài từng mẫu phục vụ gom cụm động theo độ dài (Length Bucketing)
+        max_len = context_length + 1
+        starts = []
+        lengths = []
         num_games = len(self.offsets) - 1
         for g_idx in range(num_games):
-            g_len = int(self.offsets[g_idx + 1] - self.offsets[g_idx])
-            self.indices.append((g_idx, 0))
+            g_start = int(self.offsets[g_idx])
+            g_len = int(self.offsets[g_idx + 1] - g_start)
+            starts.append(g_start)
+            lengths.append(min(g_len, max_len))
             if g_len > context_length + 32:
-                self.indices.append((g_idx, g_len - context_length - 1))
+                starts.append(g_start + g_len - max_len)
+                lengths.append(max_len)
+
+        self.starts = np.asarray(starts, dtype=np.int64)
+        self.lengths = np.asarray(lengths, dtype=np.int32)
 
     def _get_memmap(self):
         if self._memmap is None:
@@ -209,31 +280,15 @@ class ChessMemmapDataset(Dataset):
         return self._memmap
 
     def __len__(self):
-        return len(self.indices)
+        return len(self.starts)
 
     def __getitem__(self, idx):
-        g_idx, local_start = self.indices[idx]
-        g_start = int(self.offsets[g_idx])
-        g_end = int(self.offsets[g_idx + 1])
+        start = int(self.starts[idx])
+        length = int(self.lengths[idx])
+        raw = self._get_memmap()[start : start + length].astype(np.int64)
+        return torch.from_numpy(raw.copy())
 
-        max_len = self.context_length + 1
-        read_start = g_start + local_start
-        read_end = min(g_end, read_start + max_len)
-
-        mm = self._get_memmap()
-        raw = mm[read_start:read_end].astype(np.int64)
-
-        if len(raw) < max_len:
-            seq = np.full(max_len, self.pad_id, dtype=np.int64)
-            seq[: len(raw)] = raw
-        else:
-            seq = raw
-
-        x = torch.from_numpy(seq[:-1].copy())
-        y = torch.from_numpy(seq[1:].copy())
-        return x, y
-
-    # Trích xuất tối đa max_games ván cờ dưới dạng danh sách token ID phục vụ hàm evaluate_legal_move_rate
+    # Trích xuất tối đa max_games ván cờ dưới dạng danh sách token ID phục vụ evaluate_legal_move_rate
     def sample_games_as_lists(self, max_games: int = 1000) -> list:
         mm = self._get_memmap()
         num_games = min(max_games, len(self.offsets) - 1)
@@ -244,12 +299,96 @@ class ChessMemmapDataset(Dataset):
             for i in range(num_games)
         ]
 
-# Đóng gói DataLoader cho Train/Val/Test từ bộ dữ liệu memmap
+# Bộ lấy mẫu gom batch theo độ dài tương đương (Length Bucketing) hỗ trợ huấn luyện phân tán DDP
+class LengthBucketBatchSampler(Sampler):
+    def __init__(
+        self,
+        lengths: np.ndarray,
+        batch_size: int,
+        shuffle: bool = True,
+        drop_last: bool = True,
+        rank: int = 0,
+        world_size: int = 1,
+        seed: int = Config.SEED,
+        pool_mult: int = 32,
+    ):
+        self.lengths = lengths
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+        self.drop_last = drop_last
+        self.rank = rank
+        self.world_size = max(1, world_size)
+        self.seed = seed
+        self.pool_mult = pool_mult
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int):
+        self.epoch = epoch
+
+    def _build_batches(self) -> list:
+        n = len(self.lengths)
+        if self.shuffle:
+            rng = np.random.default_rng(self.seed + self.epoch)
+            indices = rng.permutation(n)
+            pool_size = self.batch_size * self.pool_mult
+            batches = []
+            for start in range(0, n, pool_size):
+                pool = indices[start : start + pool_size]
+                order = np.argsort(self.lengths[pool], kind="mergesort")
+                sorted_pool = pool[order]
+                for b_start in range(0, len(sorted_pool), self.batch_size):
+                    batch = sorted_pool[b_start : b_start + self.batch_size]
+                    if len(batch) == self.batch_size or not self.drop_last:
+                        batches.append(batch.tolist())
+            rng.shuffle(batches)
+        else:
+            order = np.argsort(self.lengths, kind="mergesort")
+            batches = []
+            for b_start in range(0, n, self.batch_size):
+                batch = order[b_start : b_start + self.batch_size]
+                if len(batch) == self.batch_size or not self.drop_last:
+                    batches.append(batch.tolist())
+
+        if self.world_size > 1:
+            usable = (len(batches) // self.world_size) * self.world_size
+            batches = batches[self.rank : usable : self.world_size]
+        return batches
+
+    def __iter__(self):
+        return iter(self._build_batches())
+
+    def __len__(self):
+        total_batches = (
+            len(self.lengths) // self.batch_size
+            if self.drop_last
+            else math.ceil(len(self.lengths) / self.batch_size)
+        )
+        return total_batches // self.world_size if self.world_size > 1 else total_batches
+
+# Hàm gom batch đệm động (Dynamic Padding) làm tròn bội số 8 tối ưu nhân Tensor Core FP16
+class DynamicPadCollate:
+    def __init__(self, pad_id: int = 0, max_seq_len: int = Config.CONTEXT_LENGTH + 1):
+        self.pad_id = pad_id
+        self.max_seq_len = max_seq_len
+
+    def __call__(self, batch: list):
+        max_len = max(seq.size(0) for seq in batch)
+        target_t = min(self.max_seq_len - 1, max(1, ((max_len - 1 + 7) // 8) * 8))
+        buf_len = target_t + 1
+        padded = torch.full((len(batch), buf_len), self.pad_id, dtype=torch.long)
+        for i, seq in enumerate(batch):
+            use_len = min(seq.size(0), buf_len)
+            padded[i, :use_len] = seq[:use_len]
+        return padded[:, :-1], padded[:, 1:]
+
+# Đóng gói DataLoader đệm động cho Train/Val/Test từ bộ dữ liệu memmap (hỗ trợ cả 1 GPU và DDP)
 def get_dataloaders(
     batch_size: int = Config.BATCH_SIZE,
     force_rebuild: bool = False,
     max_games: int = Config.MAX_GAMES,
     processed_dir: str = Config.PROCESSED_DIR,
+    rank: int = 0,
+    world_size: int = 1,
 ):
     tokenizer, meta = build_memmap_dataset(
         data_dir=Config.DATA_DIR,
@@ -270,29 +409,54 @@ def get_dataloaders(
     val_ds = make_ds("val")
     test_ds = make_ds("test")
 
+    collate_fn = DynamicPadCollate(
+        pad_id=tokenizer.pad_id, max_seq_len=Config.CONTEXT_LENGTH + 1
+    )
+    train_sampler = LengthBucketBatchSampler(
+        lengths=train_ds.lengths,
+        batch_size=batch_size,
+        shuffle=True,
+        drop_last=True,
+        rank=rank,
+        world_size=world_size,
+        seed=Config.SEED,
+    )
+    val_sampler = LengthBucketBatchSampler(
+        lengths=val_ds.lengths,
+        batch_size=batch_size,
+        shuffle=False,
+        drop_last=False,
+    )
+    test_sampler = LengthBucketBatchSampler(
+        lengths=test_ds.lengths,
+        batch_size=batch_size,
+        shuffle=False,
+        drop_last=False,
+    )
+
     loader_kwargs = {
-        "batch_size": batch_size,
         "num_workers": Config.NUM_WORKERS,
         "pin_memory": Config.PIN_MEMORY,
+        "collate_fn": collate_fn,
     }
     if Config.NUM_WORKERS > 0:
         loader_kwargs["persistent_workers"] = True
 
-    train_loader = DataLoader(train_ds, shuffle=True, drop_last=True, **loader_kwargs)
-    val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
-    test_loader = DataLoader(test_ds, shuffle=False, **loader_kwargs)
+    train_loader = DataLoader(train_ds, batch_sampler=train_sampler, **loader_kwargs)
+    val_loader = DataLoader(val_ds, batch_sampler=val_sampler, **loader_kwargs)
+    test_loader = DataLoader(test_ds, batch_sampler=test_sampler, **loader_kwargs)
 
-    # Lấy mẫu 1.000 ván Test cho bài đo Legal Move Rate (nhẹ RAM, đủ 2.500 thế cờ)
     test_games_sample = test_ds.sample_games_as_lists(max_games=1000)
     return tokenizer, train_loader, val_loader, test_loader, test_games_sample, meta
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Tiền xử lý PGN sang định dạng nhị phân numpy.memmap (chạy bằng CPU trên Kaggle)"
+        description="Tiền xử lý PGN sang định dạng nhị phân numpy.memmap đa luồng"
     )
     parser.add_argument("--data-dir", type=str, default=Config.DATA_DIR)
     parser.add_argument("--output-dir", type=str, default=Config.PROCESSED_DIR)
     parser.add_argument("--max-games", type=int, default=Config.MAX_GAMES)
+    parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--force-rebuild", action="store_true")
     args = parser.parse_args()
 
@@ -301,4 +465,5 @@ if __name__ == "__main__":
         output_dir=args.output_dir,
         max_games=args.max_games,
         force_rebuild=args.force_rebuild,
+        num_proc=args.workers,
     )

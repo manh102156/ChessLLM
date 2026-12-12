@@ -97,15 +97,11 @@ def _extract_moves_from_pgn_text(raw_pgn: str) -> Tuple[List[str], dict]:
     cleaned = raw_pgn.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not cleaned:
         raise ValueError("Biên bản ván cờ đang trống.")
-
-    # 1) Ưu tiên parser PGN chuẩn của python-chess (hỗ trợ Lichess, Chess.com, comment, biến thể)
     game = chess.pgn.read_game(io.StringIO(cleaned))
     if game is not None:
         uci_moves = [m.uci() for m in game.mainline_moves()]
         if uci_moves:
             return uci_moves, dict(game.headers)
-
-    # 2) Fallback cho danh sách nước đi UCI hoặc SAN thuần không có header
     no_comments = re.sub(r"\{[^}]*\}", " ", cleaned)
     no_headers = "\n".join(
         line for line in no_comments.splitlines() if not line.strip().startswith("[")
@@ -187,10 +183,7 @@ async def health_check():
 @app.get("/api/meta")
 async def get_arena_metadata():
     return {
-        "difficulties": [
-            {**d, "label": "Expert"} if (d.get("id") == "advanced" or d.get("label") == "Advanced") else d
-            for d in get_public_difficulty_profiles()
-        ],
+        "difficulties": get_public_difficulty_profiles(),
         "time_controls": [
             TIME_CONTROLS["standard"],
             TIME_CONTROLS["rapid"],
@@ -339,8 +332,6 @@ async def api_analyze(req: AnalyzeRequest):
 
     if not req.pgn and not req.moves:
         raise HTTPException(status_code=400, detail="Cần cung cấp chuỗi 'pgn' hoặc danh sách 'moves'.")
-
-    # Nếu đã có cache trong SQLite theo game_id thì trả về ngay
     if req.game_id and STATE.db:
         existing = await asyncio.to_thread(STATE.db.get_game, req.game_id)
         if existing and existing.get("analysis"):

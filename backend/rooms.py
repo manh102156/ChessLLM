@@ -223,8 +223,6 @@ class PvPRoom:
         async with self.lock:
             role = "spectator"
             assigned_token = ""
-
-            # 1) Kiểm tra reconnect bằng token cũ
             if token:
                 for color, slot in self.players.items():
                     if slot.token == token:
@@ -239,8 +237,6 @@ class PvPRoom:
                                 {"type": "opponent_reconnected", "color": color}
                             )
                         break
-
-            # 2) Nếu chưa có token hợp lệ -> gán vào ghế còn trống (nếu có)
             if role == "spectator":
                 for color in ("white", "black"):
                     slot = self.players[color]
@@ -248,7 +244,7 @@ class PvPRoom:
                         role = color
                         assigned_token = _gen_token()
                         slot.token = assigned_token
-                        slot.name = (name or "").strip() or (
+                        slot.name = (name or "").strip()[:18] or (
                             "Người chơi 2" if color == "black" else "Người chơi 1"
                         )
                         slot.ws = ws

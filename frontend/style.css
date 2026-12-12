@@ -1,5 +1,5 @@
 :root {
-  /* Palette kế thừa trực tiếp từ ChessLLM Desktop App */
+  /* Biến màu chủ đạo và kích thước bàn cờ */
   --bg: #1e1c19;
   --surface: #292622;
   --surface-2: #34302b;
@@ -48,7 +48,7 @@ body {
   overflow: hidden;
 }
 
-/* Ẩn topbar hoàn toàn khi đang ở Sảnh Puzzle */
+/* Ẩn thanh điều hướng trên cùng khi ở màn hình sảnh */
 body.is-lobby .topbar {
   display: none;
 }
@@ -135,7 +135,7 @@ body.is-lobby .container {
 .view { display: none; height: 100%; min-height: 0; }
 .view.active { display: flex; flex-direction: column; }
 
-/* MÀN HÌNH 1: SẢNH PUZZLE 4x3 CHÍNH GIỮA MÀN HÌNH + KHÔNG GIAN TỐI GIẢN SANG TRỌNG */
+/* Sảnh Puzzle 4x3 */
 .puzzle-lobby {
   position: relative;
   flex: 1;
@@ -210,7 +210,7 @@ body.is-lobby .container {
   background: rgba(41, 38, 34, 0.85);
 }
 
-/* Neo chính giữa: bàn cờ 4x3 nằm đúng tâm viewport, tiêu đề nổi phía trên không làm lệch tâm bàn cờ */
+/* Khối trung tâm bàn cờ Puzzle */
 .puzzle-center-anchor {
   position: relative;
   z-index: 5;
@@ -309,7 +309,7 @@ body.is-lobby .container {
 .pz-light { background: #eeeed2; }
 .pz-dark { background: #769656; }
 
-/* Quân cờ tĩnh trên các ô puzzle (KHÔNG ghi đè top/left của lớp bay pz-anim-layer!) */
+/* Quân cờ tĩnh trên các ô Puzzle */
 .puzzle-stage.cg-wrap .pz-sq > piece.pz-piece,
 .puzzle-stage.cg-wrap .pz-sniper-slot > piece.pz-piece {
   position: relative;
@@ -420,7 +420,7 @@ body.is-lobby .container {
   z-index: 1;
 }
 
-/* Ô ẩn ngoài bàn cờ: Tượng Đen trên đường chéo 45° từ Mã (row 2, col 1 -> row 4, col 3) */
+/* Ô Tượng Đen ẩn mở chế độ Lab */
 .pz-sniper-slot {
   position: absolute;
   left: calc(var(--pz-sq) * 3);
@@ -462,7 +462,7 @@ body.is-lobby .container {
   transform: scale(1.08);
 }
 
-/* Lớp quân cờ bay / kéo thả — tọa độ tuyệt đối theo .puzzle-stage */
+/* Lớp quân cờ di chuyển khi ăn quân */
 .pz-anim-layer {
   position: absolute;
   inset: 0;

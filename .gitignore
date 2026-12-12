@@ -2,7 +2,6 @@
 data/
 checkpoints/
 checkpoints_test/
-saved_games/
 *.pgn
 *.pgn.zst
 *.zip

@@ -359,7 +359,7 @@ window.addEventListener('popstate', () => {
 
 const reviewModule = initReviewModule({ showToast, switchView, onGoLobby: () => goHomeToLobby() });
 
-// SẢNH PUZZLE 4x3: HỖ TRỢ CẢ KÉO-THẢ (DRAG & DROP) LẪN CLICK, TỌA ĐỘ CHUẨN 100%
+// Điều khiển tương tác kéo thả và chọn chế độ trên sảnh Puzzle 4x3
 function getCenteredPiecePos(sqEl, stageRect) {
   const rect = sqEl.getBoundingClientRect();
   const pieceSize = rect.width * 0.72;
@@ -391,7 +391,6 @@ function animatePuzzleCapture(fromEl, toEl, pieceClasses, onDone, customStartXY 
   animLayer.innerHTML = '';
   animLayer.appendChild(flyer);
 
-  // Force reflow rồi mới bật transition để quân bay chuẩn xác từ ô xuất phát tới đúng tâm ô đích
   void flyer.offsetWidth;
   flyer.classList.add('is-animating');
   flyer.style.transform = `translate3d(${endPos.x}px, ${endPos.y}px, 0)`;
@@ -506,7 +505,6 @@ function initPuzzleLobby() {
           animLayer.innerHTML = '';
           onCapture(hit, { x: dropX, y: dropY });
         } else {
-          // Trả quân về vị trí ban đầu mượt mà
           const home = getCenteredPiecePos(sourceEl, stageRect);
           flyer.classList.add('is-animating');
           flyer.style.transform = `translate3d(${home.x}px, ${home.y}px, 0)`;
@@ -523,7 +521,6 @@ function initPuzzleLobby() {
     });
   };
 
-  // Mã Trắng: kéo thả vào Xe/Hậu/Tốt để ăn, hoặc click để chọn (hoặc nhận đòn ăn từ Tượng Đen)
   attachDraggablePiece({
     sourceEl: knightSq,
     pieceClasses: 'white knight',
@@ -541,7 +538,6 @@ function initPuzzleLobby() {
     },
   });
 
-  // Click trực tiếp vào Xe / Hậu / Tốt cũng ăn quân mượt mà
   targetEls.forEach((sqEl) => {
     sqEl.addEventListener('click', () => {
       if (app.puzzle.animating) return;
@@ -549,7 +545,6 @@ function initPuzzleLobby() {
     });
   });
 
-  // Tượng Đen ẩn: click lần 1 hiện, click lần 2 ẩn; khi đã hiện có thể kéo thả (hoặc click Mã) để ăn Mã mở Lab
   attachDraggablePiece({
     sourceEl: sniperSlot,
     pieceClasses: 'black bishop',

@@ -28,8 +28,8 @@ COPY checkpoints/vocab.json ./checkpoints/vocab.json
 
 # Biên dịch lõi tìm kiếm C++ search_core.so trên Linux và cấp quyền ghi cho SQLite
 RUN g++ -O3 -std=c++17 -shared -fPIC game/cpp_search/search_core.cpp -o game/cpp_search/search_core.so \
-    && mkdir -p /app/data /app/saved_games \
-    && chmod -R 777 /app/data /app/saved_games
+    && mkdir -p /app/data \
+    && chmod -R 777 /app/data
 
 EXPOSE 7860
 

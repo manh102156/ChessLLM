@@ -318,7 +318,8 @@ export function initReviewModule({ showToast, switchView, onGoLobby }) {
     renderEvalChart();
   }
 
-  function exportPgn() {
+  // Xuất biên bản PGN bằng hộp thoại chọn thư mục (File System Access API) hoặc tải mặc định của trình duyệt
+  async function exportPgn() {
     if (!report || !report.plies?.length) {
       showToast('Không có dữ liệu nước đi để xuất PGN.');
       return;
@@ -341,11 +342,30 @@ export function initReviewModule({ showToast, switchView, onGoLobby }) {
       'Black', currentHeaders.Black || 'Đen',
       'Result', currentHeaders.Result || '*'
     );
-    const blob = new Blob([chess.pgn()], { type: 'application/x-chess-pgn;charset=utf-8' });
+    const pgnContent = chess.pgn();
+    const suggestedName = `chessllm_game_${Date.now()}.pgn`;
+
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName,
+          types: [{ description: 'Portable Game Notation (.pgn)', accept: { 'application/x-chess-pgn': ['.pgn'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(pgnContent);
+        await writable.close();
+        showToast('Đã lưu file .pgn thành công!');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    const blob = new Blob([pgnContent], { type: 'application/x-chess-pgn;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `chessllm_game_${Date.now()}.pgn`;
+    a.download = suggestedName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -395,7 +415,6 @@ export function initReviewModule({ showToast, switchView, onGoLobby }) {
       renderCounts(elBlackCounts, bs.counts);
 
       renderMovesTable();
-      // Bắt đầu tại thế cờ xuất phát (nước 0), không tự chạy ngay nước 1
       goToPly(0);
     } catch (err) {
       elLoading.classList.add('hidden');
