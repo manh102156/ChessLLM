@@ -170,9 +170,9 @@ class ChessLLMEngine:
 
         return random.choice(best_candidates)
 
-# Lớp điều khiển các Bot đối thủ tự động theo 3 cấp độ: RandomBot, GreedyBot và Stockfish (tùy chỉnh Elo)
+# Lớp điều khiển đối thủ Stockfish theo mốc Elo phục vụ kiểm thử thang đo Calibration Ladder
 class OpponentBot:
-    def __init__(self, mode="greedy", stockfish_elo=1320, time_limit=0.05):
+    def __init__(self, mode="stockfish", stockfish_elo=1500, time_limit=0.05):
         self.mode = mode
         self.stockfish_elo = stockfish_elo
         self.time_limit = time_limit
@@ -191,9 +191,7 @@ class OpponentBot:
         legal_moves = list(board.legal_moves)
         if not legal_moves:
             return None
-        if self.mode == "random":
-            return random.choice(legal_moves)
-        if self.mode == "stockfish" and self.sf_engine is not None:
+        if self.sf_engine is not None:
             try:
                 return self.sf_engine.play(
                     board, chess.engine.Limit(time=self.time_limit)

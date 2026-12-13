@@ -1,0 +1,71 @@
+{
+  "training_time_sec": 11733.8,
+  "total_games_used": 3000000,
+  "model_config": {
+    "vocab_size": 4211,
+    "context_length": 256,
+    "embed_dim": 640,
+    "num_heads": 10,
+    "num_layers": 12,
+    "dropout": 0.05,
+    "pad_id": 0
+  },
+  "num_parameters": 61942400,
+  "history": {
+    "train_loss": [
+      2.731,
+      2.1005,
+      1.9754,
+      1.904,
+      1.852,
+      1.8112,
+      1.7808,
+      1.7628
+    ],
+    "val_loss": [
+      1.91,
+      1.7137,
+      1.6326,
+      1.5829,
+      1.5483,
+      1.526,
+      1.5141,
+      1.5109
+    ],
+    "val_top1": [
+      43.84,
+      47.7,
+      49.52,
+      50.71,
+      51.51,
+      52.05,
+      52.37,
+      52.43
+    ],
+    "val_top5": [
+      80.54,
+      84.77,
+      86.42,
+      87.43,
+      88.05,
+      88.44,
+      88.66,
+      88.71
+    ]
+  },
+  "test_set_metrics": {
+    "loss": 1.5102,
+    "perplexity": 4.53,
+    "top1_acc": 52.45,
+    "top3_acc": 79.56,
+    "top5_acc": 88.71
+  },
+  "legal_and_masked_metrics": {
+    "evaluated_positions": 2500,
+    "raw_legal_move_rate": 99.16,
+    "masked_top1_acc": 51.88,
+    "masked_top3_acc": 81.0,
+    "masked_top5_acc": 89.12
+  },
+  "match_benchmarks": {}
+}

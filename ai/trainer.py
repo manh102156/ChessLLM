@@ -72,7 +72,6 @@ def train_and_benchmark(
     resume_path: str = "",
     grad_accum_steps: int = None,
     max_hours: float = Config.MAX_TRAIN_HOURS,
-    skip_match_benchmark: bool = Config.IS_KAGGLE,
 ):
     is_ddp, rank, local_rank, world_size, device = _init_distributed()
     is_main = rank == 0
@@ -323,32 +322,6 @@ def train_and_benchmark(
                 raw_model, test_games, tokenizer, device, max_positions=2500
             )
 
-            match_benchmarks = {}
-            if not skip_match_benchmark:
-                from ai.engine import ChessLLMEngine
-                from ai.benchmark import run_match_benchmark, draw_benchmark_chart_opencv
-
-                engine = ChessLLMEngine(
-                    checkpoint_path=Config.BEST_MODEL_PATH, vocab_path=Config.VOCAB_PATH
-                )
-                match_random = run_match_benchmark(engine, bot_mode="random", num_games=20)
-                match_greedy = run_match_benchmark(engine, bot_mode="greedy", num_games=20)
-                match_stockfish = run_match_benchmark(engine, bot_mode="stockfish", num_games=20)
-                draw_benchmark_chart_opencv(
-                    history,
-                    test_metrics,
-                    legal_metrics,
-                    match_random,
-                    match_greedy,
-                    match_stockfish=match_stockfish,
-                )
-                match_benchmarks = {
-                    "vs_random_bot": match_random,
-                    "vs_greedy_bot": match_greedy,
-                }
-                if match_stockfish is not None:
-                    match_benchmarks["vs_stockfish_1320"] = match_stockfish
-
             full_report = {
                 "training_time_sec": round(elapsed, 1),
                 "total_games_used": data_meta["total_games"],
@@ -357,7 +330,6 @@ def train_and_benchmark(
                 "history": history,
                 "test_set_metrics": test_metrics,
                 "legal_and_masked_metrics": legal_metrics,
-                "match_benchmarks": match_benchmarks,
             }
             with open(Config.METRICS_PATH, "w", encoding="utf-8") as f:
                 json.dump(full_report, f, indent=2, ensure_ascii=False)
@@ -383,7 +355,6 @@ if __name__ == "__main__":
     parser.add_argument("--resume-path", type=str, default="")
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--max-hours", type=float, default=Config.MAX_TRAIN_HOURS)
-    parser.add_argument("--run-match-benchmark", action="store_true")
     args = parser.parse_args()
 
     train_and_benchmark(
@@ -394,5 +365,4 @@ if __name__ == "__main__":
         resume_path=args.resume_path,
         grad_accum_steps=args.grad_accum_steps,
         max_hours=args.max_hours,
-        skip_match_benchmark=not args.run_match_benchmark,
     )

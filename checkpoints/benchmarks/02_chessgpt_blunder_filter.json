@@ -1,0 +1,64 @@
+{
+  "backend": "onnx",
+  "difficulty": "llm_guarded",
+  "cpp_search_active": true,
+  "policy_weight_cp": null,
+  "elo_summary": {
+    "estimated_elo": 2265,
+    "method": "logistic_weighted_l2",
+    "rungs_evaluated": 5
+  },
+  "ladder_results": [
+    {
+      "stockfish_elo": 1500,
+      "games": 20,
+      "wins": 18,
+      "draws": 1,
+      "losses": 1,
+      "score_rate": 92.5,
+      "avg_plies": 73.8,
+      "avg_llm_move_ms": 22.9
+    },
+    {
+      "stockfish_elo": 1700,
+      "games": 20,
+      "wins": 17,
+      "draws": 0,
+      "losses": 3,
+      "score_rate": 85.0,
+      "avg_plies": 89.9,
+      "avg_llm_move_ms": 25.6
+    },
+    {
+      "stockfish_elo": 1900,
+      "games": 20,
+      "wins": 14,
+      "draws": 3,
+      "losses": 3,
+      "score_rate": 77.5,
+      "avg_plies": 95.3,
+      "avg_llm_move_ms": 25.9
+    },
+    {
+      "stockfish_elo": 2100,
+      "games": 20,
+      "wins": 15,
+      "draws": 1,
+      "losses": 4,
+      "score_rate": 77.5,
+      "avg_plies": 110.1,
+      "avg_llm_move_ms": 28.3
+    },
+    {
+      "stockfish_elo": 2300,
+      "games": 20,
+      "wins": 6,
+      "draws": 7,
+      "losses": 7,
+      "score_rate": 47.5,
+      "avg_plies": 108.8,
+      "avg_llm_move_ms": 27.2
+    }
+  ],
+  "puzzle_benchmark": null
+}

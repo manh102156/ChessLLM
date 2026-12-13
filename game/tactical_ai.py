@@ -86,8 +86,8 @@ DIFFICULTY_PROFILES = {
     "gm": {
         "id": "gm",
         "label": "GM",
-        "elo_target": 2700,
-        "elo_estimate": "~2700",
+        "elo_target": 2760,
+        "elo_estimate": "~2760",
         "description": "Toàn lực hệ lai ChessGPT ONNX + C++17 Search Core (độ sâu 8-12 ply).",
         "temperature": 0.15,
         "top_k": 12,
@@ -101,12 +101,12 @@ DIFFICULTY_PROFILES = {
     "pure_llm": {
         "id": "pure_llm",
         "label": "Ablation: Pure ChessGPT",
-        "elo_target": 1115,
-        "elo_estimate": "~1115",
-        "description": "Chỉ ChessGPT (greedy, không search).",
+        "elo_target": 1455,
+        "elo_estimate": "~1455",
+        "description": "Thuần ChessGPT 62M (argmax, không search).",
         "temperature": 0.15,
         "top_k": 1,
-        "search_mode": "greedy_llm",
+        "search_mode": "argmax_llm",
         "max_depth": 0,
         "time_budget": 0.03,
         "policy_weight_cp": 0,
@@ -115,9 +115,9 @@ DIFFICULTY_PROFILES = {
     "llm_guarded": {
         "id": "llm_guarded",
         "label": "Ablation: ChessGPT + Guardrail",
-        "elo_target": 2100,
-        "elo_estimate": "~2100",
-        "description": "ChessGPT chọn nước 100% trong tập an toàn (C++ 4-ply chỉ chặn blunder ±40cp).",
+        "elo_target": 2265,
+        "elo_estimate": "~2265",
+        "description": "ChessGPT 62M chọn nước 100% trong tập an toàn (C++ 4-ply chặn blunder ±40cp).",
         "temperature": 0.15,
         "top_k": 32,
         "search_mode": "llm_guarded",
@@ -145,7 +145,6 @@ DIFFICULTY_PROFILES = {
 
 # Bí danh ánh xạ tên cấp độ tương thích cho công cụ dòng lệnh
 DIFFICULTY_ALIASES = {
-    "amateur": "casual",
     "max": "gm",
 }
 
@@ -853,7 +852,7 @@ def _select_beginner_move(board: chess.Board, engine, top_k: int, temperature: f
     weights = [max(prob, 0.01) for _, _, prob in candidates]
     return random.choices(moves, weights=weights, k=1)[0]
 
-def _select_greedy_llm_move(board: chess.Board, engine, temperature: float = 0.15):
+def _select_argmax_llm_move(board: chess.Board, engine, temperature: float = 0.15):
     candidates = engine.get_top_legal_moves(board, top_k=1, temperature=temperature)
     if not candidates:
         return next(iter(board.legal_moves), None)
@@ -942,8 +941,8 @@ def select_tactical_move(
 
     if mode == "none":
         return _select_beginner_move(board, engine, top_k=top_k, temperature=temp)
-    if mode == "greedy_llm":
-        return _select_greedy_llm_move(board, engine, temperature=temp)
+    if mode == "argmax_llm":
+        return _select_argmax_llm_move(board, engine, temperature=temp)
     if mode == "llm_guarded":
         budget = time_budget if time_budget is not None else profile["time_budget"]
         return _select_llm_guarded_move(

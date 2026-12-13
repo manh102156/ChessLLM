@@ -185,81 +185,6 @@ def evaluate_legal_move_rate(
         ),
     }
 
-# Đánh giá kết quả thi đấu thực tế trước các đối thủ Bot cơ sở
-def run_match_benchmark(
-    engine, bot_mode="random", num_games=20, max_plies=160
-):
-    import chess
-    from tqdm import tqdm
-    from ai.engine import OpponentBot
-    from game.tactical_ai import select_tactical_move
-
-    bot = OpponentBot(mode=bot_mode)
-    if bot_mode == "stockfish" and bot.sf_engine is None:
-        return None
-
-    wins, draws, losses, completed_games, total_plies = 0, 0, 0, 0, 0
-    try:
-        for g_idx in tqdm(
-            range(num_games), desc=f"Vs {bot_mode.capitalize()}", leave=False
-        ):
-            board = chess.Board()
-            llm_color = chess.WHITE if (g_idx % 2 == 0) else chess.BLACK
-
-            while not board.is_game_over() and len(board.move_stack) < max_plies:
-                move = (
-                    select_tactical_move(board, engine)
-                    if board.turn == llm_color
-                    else bot.select_move(board)
-                )
-                if move is None or move not in board.legal_moves:
-                    break
-                board.push(move)
-
-            completed_games += 1
-            total_plies += len(board.move_stack)
-
-            result = board.result()
-            if result == "1-0":
-                wins += 1 if llm_color == chess.WHITE else 0
-                losses += 1 if llm_color == chess.BLACK else 0
-            elif result == "0-1":
-                wins += 1 if llm_color == chess.BLACK else 0
-                losses += 1 if llm_color == chess.WHITE else 0
-            else:
-                w_mat = sum(
-                    len(board.pieces(pt, chess.WHITE)) * val
-                    for pt, val in Config.PIECE_VALUES.items()
-                )
-                b_mat = sum(
-                    len(board.pieces(pt, chess.BLACK)) * val
-                    for pt, val in Config.PIECE_VALUES.items()
-                )
-                diff = (w_mat - b_mat) if llm_color == chess.WHITE else (b_mat - w_mat)
-                if diff >= 3.0:
-                    wins += 1
-                elif diff <= -3.0:
-                    losses += 1
-                else:
-                    draws += 1
-    finally:
-        bot.close()
-
-    return {
-        "opponent": (
-            "Stockfish (1320)"
-            if bot_mode == "stockfish"
-            else f"{bot_mode.capitalize()} Bot"
-        ),
-        "games": num_games,
-        "completion_rate": round((completed_games / max(num_games, 1)) * 100.0, 1),
-        "wins": wins,
-        "draws": draws,
-        "losses": losses,
-        "score_rate": round(((wins + 0.5 * draws) / max(num_games, 1)) * 100.0, 1),
-        "avg_plies": round(total_plies / max(num_games, 1), 1),
-    }
-
 # Vẽ đoạn thẳng nét đứt rõ ràng trên nền sáng để dễ phân biệt khi in đen trắng
 def _draw_dashed_line(canvas, p1, p2, color, thickness=2, dash_len=8, gap_len=5):
     import cv2
@@ -281,12 +206,10 @@ def _draw_dashed_line(canvas, p1, p2, color, thickness=2, dash_len=8, gap_len=5)
 # Chuẩn hóa tên hiển thị của các tệp benchmark JSON cho biểu đồ báo cáo
 def _format_benchmark_label(stem: str) -> str:
     known = {
-        "02_phase2_v1_python_3ply": "Phase 2 v1 (Python 3-ply)",
-        "03_phase2_v2_python_pesto": "Phase 2 v2 (Python PeSTO)",
-        "04_phase2_v3_cpp_hybrid": "Phase 2 v3 (C++ Hybrid)",
-        "05_ablation_pure_llm": "Ablation: Pure ChessGPT",
-        "06_ablation_pure_search": "Ablation: Pure C++ Search",
-        "08_ablation_llm_guarded": "Ablation: ChessGPT + Guardrail",
+        "01_pure_chessgpt": "Pure ChessGPT (No Search)",
+        "02_chessgpt_blunder_filter": "ChessGPT + Blunder Filter",
+        "03_pure_cpp_search": "Pure C++ Search (No LLM)",
+        "04_chessgpt_cpp_hybrid": "ChessGPT + C++ Hybrid",
     }
     if stem in known:
         return known[stem]
@@ -298,9 +221,6 @@ def draw_benchmark_chart_opencv(
     history,
     test_metrics,
     legal_metrics,
-    match_random=None,
-    match_greedy=None,
-    match_stockfish=None,
     model_meta=None,
     out_dir=None,
     filename=None,
@@ -421,42 +341,26 @@ def draw_benchmark_chart_opencv(
         (f" - Cross-Entropy Loss: {test_metrics['loss']:.4f}", c_text, 1),
         (f" - Perplexity: {test_metrics['perplexity']:.2f}", c_text, 1),
         (f" - Natural Legal Rate: {legal_metrics['raw_legal_move_rate']:.2f}%", c_accent, 1),
-        (f" - Masked Top-1 (GM): {legal_metrics['masked_top1_acc']:.2f}%", c_accent, 1),
-        (f" - Masked Top-3 (GM): {legal_metrics['masked_top3_acc']:.2f}%", c_text, 1),
-        (f" - Masked Top-5 (GM): {legal_metrics['masked_top5_acc']:.2f}%", c_text, 1),
+        (f" - Masked Top-1 (Elite): {legal_metrics['masked_top1_acc']:.2f}%", c_accent, 1),
+        (f" - Masked Top-3 (Elite): {legal_metrics['masked_top3_acc']:.2f}%", c_text, 1),
+        (f" - Masked Top-5 (Elite): {legal_metrics['masked_top5_acc']:.2f}%", c_text, 1),
+        ("", c_text, 1),
+        ("2. Training Configuration", c_train, 1),
     ]
-
-    match_entries = []
-    if match_random is not None:
-        match_entries.append((f"Random Bot ({match_random['games']}g)", match_random))
-    if match_greedy is not None:
-        match_entries.append((f"Greedy Bot ({match_greedy['games']}g)", match_greedy))
-    if match_stockfish is not None:
-        match_entries.append((f"Stockfish 1320 ({match_stockfish['games']}g)", match_stockfish))
-
-    if match_entries:
-        lines.append(("", c_text, 1))
-        lines.append(("2. Match Benchmark", c_train, 1))
-        for label, m in match_entries:
-            lines.append((f" - {label}: {m['score_rate']}%", c_text, 1))
-            lines.append((f"   W:{m['wins']} / D:{m['draws']} / L:{m['losses']}", c_muted, 1))
-    else:
-        lines.append(("", c_text, 1))
-        lines.append(("2. Training Configuration", c_train, 1))
-        if model_meta:
-            num_params = model_meta.get("num_parameters")
-            if num_params:
-                lines.append((f" - Parameters: {num_params / 1e6:.2f}M", c_text, 1))
-            total_games = model_meta.get("total_games_used")
-            if total_games:
-                lines.append((f" - Dataset: {int(total_games):,} games", c_text, 1))
-        lines.append((f" - Epochs Trained: {epochs}", c_text, 1))
-        if val_losses:
-            best_idx = int(np.argmin(val_losses))
-            lines.append((f" - Best Val Loss: {val_losses[best_idx]:.4f} (E{best_idx + 1})", c_text, 1))
-        val_top1 = history.get("val_top1", [])
-        if val_top1:
-            lines.append((f" - Best Val Top-1: {max(val_top1):.2f}%", c_text, 1))
+    if model_meta:
+        num_params = model_meta.get("num_parameters")
+        if num_params:
+            lines.append((f" - Parameters: {num_params / 1e6:.2f}M", c_text, 1))
+        total_games = model_meta.get("total_games_used")
+        if total_games:
+            lines.append((f" - Dataset: {int(total_games):,} games", c_text, 1))
+    lines.append((f" - Epochs Trained: {epochs}", c_text, 1))
+    if val_losses:
+        best_idx = int(np.argmin(val_losses))
+        lines.append((f" - Best Val Loss: {val_losses[best_idx]:.4f} (E{best_idx + 1})", c_text, 1))
+    val_top1 = history.get("val_top1", [])
+    if val_top1:
+        lines.append((f" - Best Val Top-1: {max(val_top1):.2f}%", c_text, 1))
 
     y_cursor = ry1 + 34
     for text, color, thick in lines:
@@ -466,16 +370,7 @@ def draw_benchmark_chart_opencv(
 
     target_dir = out_dir or Config.BENCHMARK_PLOTS_DIR
     os.makedirs(target_dir, exist_ok=True)
-    if filename:
-        save_path = os.path.join(target_dir, filename)
-    else:
-        existing_nums = [
-            int(m.group(1))
-            for f in os.listdir(target_dir)
-            if (m := re.match(r"^training_benchmark_plot_(\d+)\.png$", f))
-        ]
-        next_idx = max(existing_nums, default=0) + 1
-        save_path = os.path.join(target_dir, f"training_benchmark_plot_{next_idx}.png")
+    save_path = os.path.join(target_dir, filename or "benchmark_metrics_plot.png")
     cv2.imwrite(save_path, canvas)
     return save_path
 
@@ -619,14 +514,10 @@ def generate_plots_from_json(
             and data.get("test_set_metrics")
             and data.get("legal_and_masked_metrics")
         ):
-            mb = data.get("match_benchmarks") or {}
             saved = draw_benchmark_chart_opencv(
                 history=data["history"],
                 test_metrics=data["test_set_metrics"],
                 legal_metrics=data["legal_and_masked_metrics"],
-                match_random=mb.get("vs_random_bot"),
-                match_greedy=mb.get("vs_greedy_bot"),
-                match_stockfish=mb.get("vs_stockfish_1320"),
                 model_meta=data,
                 out_dir=out_dir,
                 filename=f"{stem}_plot.png",

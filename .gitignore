@@ -1,20 +1,24 @@
-# Du lieu PGN, trong so mo hinh va bien ban van dau (nang, khong day len GitHub)
+# Du lieu PGN, trong so goc va file tam (khong day len GitHub)
 data/
-checkpoints/
-checkpoints_test/
+checkpoints/*
+!checkpoints/chessgpt_int8.onnx
+!checkpoints/vocab.json
+!checkpoints/benchmarks/
+!checkpoints/benchmark_plots/
 *.pgn
 *.pgn.zst
 *.zip
 *.pt
 *.pth
-*.onnx
 *.bin
 *.npy
+checkpoints/chessgpt.onnx
 stockfish.exe
 stockfish
 
 # Python & IDE
 __pycache__/
+.pytest_cache/
 *.py[cod]
 .venv/
 venv/

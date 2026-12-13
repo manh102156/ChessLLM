@@ -38,7 +38,7 @@ TIME_CONTROLS: Dict[str, Dict[str, Any]] = {
 }
 
 DifficultyLiteral = Literal[
-    "beginner", "casual", "club", "advanced", "master", "gm", "amateur", "max"
+    "beginner", "casual", "club", "advanced", "master", "gm", "max"
 ]
 TimeControlLiteral = Literal["standard", "rapid", "blitz"]
 ColorChoiceLiteral = Literal["white", "black", "random"]
