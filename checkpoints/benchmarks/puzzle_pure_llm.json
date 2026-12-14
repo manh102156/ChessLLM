@@ -1,0 +1,24 @@
+{
+    "backend": "onnx",
+    "difficulty": "pure_llm",
+    "cpp_search_active": true,
+    "policy_weight_cp": null,
+    "elo_ladder": {},
+    "puzzle_benchmark": {
+        "1000-1400": {
+            "solved": 8,
+            "total": 333,
+            "accuracy": 2.4
+        },
+        "1400-1800": {
+            "solved": 12,
+            "total": 333,
+            "accuracy": 3.6
+        },
+        "1800-2200": {
+            "solved": 7,
+            "total": 333,
+            "accuracy": 2.1
+        }
+    }
+}

@@ -374,13 +374,13 @@ def draw_benchmark_chart_opencv(
     cv2.imwrite(save_path, canvas)
     return save_path
 
-# Vẽ biểu đồ so sánh Elo ước lượng nền sáng chuẩn in báo cáo từ các tệp JSON benchmark
-def _draw_elo_comparison_chart(elo_items: list, out_path: str):
+# Vẽ biểu đồ so sánh Elo tương đối (kèm thanh sai số 95% CI) nền sáng chuẩn in báo cáo
+def _draw_elo_comparison_chart(elo_items: list, out_path: str, subtitle: str = ""):
     import cv2
 
-    W = 1080
-    row_h = 56
-    H = max(340, 128 + len(elo_items) * row_h)
+    W = 1140
+    row_h = 60
+    H = max(360, 148 + len(elo_items) * row_h)
     canvas = np.full((H, W, 3), (255, 255, 255), dtype=np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
 
@@ -391,47 +391,81 @@ def _draw_elo_comparison_chart(elo_items: list, out_path: str):
     c_text = (30, 35, 42)
     c_muted = (95, 102, 114)
     c_bar_main = (55, 130, 72)
-    c_bar_std = (145, 96, 48)
+    c_bar_llm = (175, 92, 36)
+    c_bar_std = (115, 122, 134)
 
-    cv2.putText(canvas, "ChessLLM - Estimated Elo & Ablation Study", (32, 42), font, 0.82, c_title, 2, cv2.LINE_AA)
-    cv2.line(canvas, (32, 58), (W - 32, 58), c_border, 1)
+    cv2.putText(
+        canvas,
+        "ChessLLM - Relative Elo vs Stockfish (50 ms/move, 95% CI)",
+        (32, 40),
+        font,
+        0.78,
+        c_title,
+        2,
+        cv2.LINE_AA,
+    )
+    if subtitle:
+        cv2.putText(canvas, subtitle, (32, 62), font, 0.44, c_muted, 1, cv2.LINE_AA)
+    cv2.line(canvas, (32, 74), (W - 32, 74), c_border, 1)
 
-    max_elo = max(3500, int(math.ceil((max(item["elo"] for item in elo_items) + 500) / 500.0) * 500))
-    bar_x0, bar_x1 = 315, W - 125
+    max_val = max((item.get("ci_high") or item["elo"]) for item in elo_items)
+    max_elo = max(3000, int(math.ceil((max_val + 450) / 500.0) * 500))
+    bar_x0, bar_x1 = 315, W - 185
     bar_w = bar_x1 - bar_x0
 
     for tick in range(0, max_elo + 1, 500):
         tx = bar_x0 + int(bar_w * (tick / max_elo))
-        cv2.line(canvas, (tx, 80), (tx, H - 40), c_grid, 1)
+        cv2.line(canvas, (tx, 92), (tx, H - 42), c_grid, 1)
         cv2.putText(canvas, str(tick), (tx - 16, H - 16), font, 0.44, c_muted, 1, cv2.LINE_AA)
 
     for idx, item in enumerate(elo_items):
-        y_mid = 108 + idx * row_h
+        y_mid = 122 + idx * row_h
         label = item["label"]
         elo = int(item["elo"])
-        fill_w = int(bar_w * (elo / max_elo))
-        is_hybrid = "hybrid" in label.lower()
-        bar_col = c_bar_main if is_hybrid else c_bar_std
+        ci_low = item.get("ci_low")
+        ci_high = item.get("ci_high")
+        ci_hw = item.get("ci_hw")
 
-        cv2.putText(canvas, label, (32, y_mid + 5), font, 0.48, c_bar_main if is_hybrid else c_text, 1, cv2.LINE_AA)
+        fill_w = int(bar_w * (elo / max_elo))
+        low_l = label.lower()
+        is_hybrid = "hybrid" in low_l
+        is_pure_llm = "pure chessgpt" in low_l
+        bar_col = c_bar_main if is_hybrid else (c_bar_llm if is_pure_llm else c_bar_std)
+        lbl_col = c_bar_main if is_hybrid else (c_bar_llm if is_pure_llm else c_text)
+
+        cv2.putText(canvas, label, (32, y_mid + 5), font, 0.48, lbl_col, 1, cv2.LINE_AA)
         cv2.rectangle(canvas, (bar_x0, y_mid - 15), (bar_x1, y_mid + 15), c_track, -1)
         cv2.rectangle(canvas, (bar_x0, y_mid - 15), (bar_x1, y_mid + 15), c_grid, 1)
         cv2.rectangle(canvas, (bar_x0, y_mid - 15), (bar_x0 + fill_w, y_mid + 15), bar_col, -1)
         cv2.rectangle(canvas, (bar_x0, y_mid - 15), (bar_x0 + fill_w, y_mid + 15), c_title, 1)
-        cv2.putText(canvas, f"{elo} Elo", (bar_x0 + fill_w + 10, y_mid + 5), font, 0.48, c_bar_main if is_hybrid else c_text, 1, cv2.LINE_AA)
+
+        text_x = bar_x0 + fill_w + 12
+        if ci_low and ci_high and ci_hw:
+            x_lo = bar_x0 + int(bar_w * (ci_low / max_elo))
+            x_hi = bar_x0 + int(bar_w * (ci_high / max_elo))
+            cv2.line(canvas, (x_lo, y_mid), (x_hi, y_mid), c_title, 2, cv2.LINE_AA)
+            cv2.line(canvas, (x_lo, y_mid - 7), (x_lo, y_mid + 7), c_title, 2, cv2.LINE_AA)
+            cv2.line(canvas, (x_hi, y_mid - 7), (x_hi, y_mid + 7), c_title, 2, cv2.LINE_AA)
+            text_x = max(text_x, x_hi + 10)
+            val_txt = f"{elo} +/- {ci_hw}"
+        else:
+            val_txt = f"{elo} Elo"
+
+        cv2.putText(canvas, val_txt, (text_x, y_mid + 5), font, 0.48, lbl_col, 1, cv2.LINE_AA)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     cv2.imwrite(out_path, canvas)
     return out_path
 
+
 # Vẽ biểu đồ độ chính xác giải thế cờ chiến thuật nền sáng chuẩn in báo cáo
-def _draw_puzzle_chart(puzzle_data: dict, out_path: str):
+def _draw_puzzle_chart(puzzle_data: dict, out_path: str, pure_llm_overall: float = None):
     import cv2
 
     by_band = puzzle_data.get("by_band", {})
     if not by_band:
         return None
-    W, H = 880, 440
+    W, H = 900, 460
     canvas = np.full((H, W, 3), (255, 255, 255), dtype=np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
 
@@ -443,11 +477,23 @@ def _draw_puzzle_chart(puzzle_data: dict, out_path: str):
     c_bar = (55, 130, 72)
 
     overall = float(puzzle_data.get("overall_accuracy", 0.0))
-    cv2.putText(canvas, f"Lichess Tactical Puzzles Accuracy (Overall: {overall:.1f}%)", (32, 42), font, 0.74, c_title, 2, cv2.LINE_AA)
-    cv2.line(canvas, (32, 58), (W - 32, 58), c_border, 1)
+    cv2.putText(
+        canvas,
+        f"Lichess Tactical Puzzles - Hybrid Mode (Overall: {overall:.1f}%)",
+        (32, 40),
+        font,
+        0.72,
+        c_title,
+        2,
+        cv2.LINE_AA,
+    )
+    if pure_llm_overall is not None:
+        note = f"Note: Pure ChessGPT (move-history only) scores {pure_llm_overall:.1f}% on FEN-only puzzles without move history."
+        cv2.putText(canvas, note, (32, 62), font, 0.42, c_muted, 1, cv2.LINE_AA)
+    cv2.line(canvas, (32, 74), (W - 32, 74), c_border, 1)
 
     bands = list(by_band.items())
-    plot_top, plot_bot = 100, 355
+    plot_top, plot_bot = 114, 372
     plot_h = plot_bot - plot_top
     for pct in (0, 25, 50, 75, 100):
         yp = int(plot_bot - plot_h * (pct / 100.0))
@@ -457,7 +503,7 @@ def _draw_puzzle_chart(puzzle_data: dict, out_path: str):
     step = (W - 180) // max(len(bands), 1)
     for idx, (band_name, stats) in enumerate(bands):
         acc = float(stats.get("accuracy", 0.0))
-        bx = 128 + idx * step
+        bx = 132 + idx * step
         bw = min(116, step - 44)
         bh = int(plot_h * (acc / 100.0))
         cv2.rectangle(canvas, (bx, plot_bot - bh), (bx + bw, plot_bot), c_bar, -1)
@@ -470,13 +516,152 @@ def _draw_puzzle_chart(puzzle_data: dict, out_path: str):
         (bw_txt, _), _ = cv2.getTextSize(band_name, font, 0.48, 1)
         cv2.putText(canvas, band_name, (bx + (bw - bw_txt) // 2, plot_bot + 26), font, 0.48, c_text, 1, cv2.LINE_AA)
 
-        sub_txt = f"({stats.get('solved', 0)}/{stats.get('tested', 0)})"
+        total_n = stats.get("total", stats.get("tested", 0))
+        sub_txt = f"({stats.get('solved', 0)}/{total_n})"
         (sw, _), _ = cv2.getTextSize(sub_txt, font, 0.42, 1)
         cv2.putText(canvas, sub_txt, (bx + (bw - sw) // 2, plot_bot + 48), font, 0.42, c_muted, 1, cv2.LINE_AA)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     cv2.imwrite(out_path, canvas)
     return out_path
+
+
+# Vẽ biểu đồ phân rã độ chính xác theo giai đoạn ván cờ (ply) và đối chiếu lượng tử hóa INT8 vs FP32
+def _draw_quant_phase_chart(quant_data: dict, out_path: str):
+    import cv2
+
+    int8_d = quant_data.get("onnx_int8", {})
+    by_phase = int8_d.get("by_phase", {})
+    if not by_phase:
+        return None
+
+    W, H = 1140, 480
+    canvas = np.full((H, W, 3), (255, 255, 255), dtype=np.uint8)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+
+    c_title = (35, 40, 50)
+    c_border = (175, 182, 194)
+    c_grid = (220, 225, 232)
+    c_panel = (247, 249, 252)
+    c_text = (30, 35, 42)
+    c_muted = (95, 102, 114)
+    c_top1 = (175, 92, 36)
+    c_top3 = (65, 130, 175)
+    c_top5 = (55, 130, 72)
+
+    cv2.putText(
+        canvas,
+        "ChessGPT 61.94M - Accuracy by Game Phase (Ply) & INT8 Quantization",
+        (32, 42),
+        font,
+        0.74,
+        c_title,
+        2,
+        cv2.LINE_AA,
+    )
+    cv2.line(canvas, (32, 58), (W - 32, 58), c_border, 1)
+
+    px1, py1, px2, py2 = 76, 100, 720, 390
+    plot_h = py2 - py1
+    for pct in (0, 25, 50, 75, 100):
+        yp = int(py2 - plot_h * (pct / 100.0))
+        cv2.line(canvas, (px1, yp), (px2, yp), c_grid, 1)
+        cv2.putText(canvas, f"{pct}%", (28, yp + 5), font, 0.42, c_muted, 1, cv2.LINE_AA)
+
+    phases = [
+        ("opening_1_20", "Opening (1-20)"),
+        ("middlegame_21_60", "Midgame (21-60)"),
+        ("endgame_61_plus", "Endgame (61+)"),
+    ]
+    group_w = (px2 - px1) // 3
+    bar_w = 40
+    for idx, (pkey, plabel) in enumerate(phases):
+        st = by_phase.get(pkey, {})
+        gx = px1 + idx * group_w + 34
+        vals = [
+            (float(st.get("top1_acc", 0.0)), c_top1),
+            (float(st.get("top3_acc", 0.0)), c_top3),
+            (float(st.get("top5_acc", 0.0)), c_top5),
+        ]
+        for b_i, (val, col) in enumerate(vals):
+            bx = gx + b_i * (bar_w + 8)
+            bh = int(plot_h * (val / 100.0))
+            cv2.rectangle(canvas, (bx, py2 - bh), (bx + bar_w, py2), col, -1)
+            cv2.rectangle(canvas, (bx, py2 - bh), (bx + bar_w, py2), c_title, 1)
+            txt = f"{val:.1f}"
+            (tw, _), _ = cv2.getTextSize(txt, font, 0.38, 1)
+            cv2.putText(canvas, txt, (bx + (bar_w - tw) // 2, py2 - bh - 7), font, 0.38, c_text, 1, cv2.LINE_AA)
+
+        (lw, _), _ = cv2.getTextSize(plabel, font, 0.46, 1)
+        cv2.putText(canvas, plabel, (gx + (3 * bar_w + 16 - lw) // 2, py2 + 28), font, 0.46, c_text, 1, cv2.LINE_AA)
+
+    for l_i, (lname, col) in enumerate([("Top-1", c_top1), ("Top-3", c_top3), ("Top-5", c_top5)]):
+        lx = px1 + 140 + l_i * 120
+        cv2.rectangle(canvas, (lx, 434), (lx + 16, 448), col, -1)
+        cv2.rectangle(canvas, (lx, 434), (lx + 16, 448), c_title, 1)
+        cv2.putText(canvas, lname, (lx + 24, 446), font, 0.46, c_text, 1, cv2.LINE_AA)
+
+    rx1, ry1, rx2, ry2 = 752, 100, W - 32, 390
+    cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), c_panel, -1)
+    cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), c_border, 1)
+    cv2.putText(canvas, "FP32 vs ONNX INT8 (Test)", (rx1 + 52, ry1 - 12), font, 0.54, c_title, 1, cv2.LINE_AA)
+
+    fp32_o = (quant_data.get("pytorch_fp32") or {}).get("overall", {})
+    int8_o = int8_d.get("overall", {})
+    delta = quant_data.get("quantization_delta_int8_minus_fp32") or {}
+    n_games = quant_data.get("games_evaluated", 0)
+
+    info_lines = [
+        (f"Sample: {n_games:,} Test games", c_muted),
+        ("", c_text),
+        ("PyTorch FP32 (236 MB):", c_title),
+        (f" - Loss: {fp32_o.get('loss', 0):.4f} | PPL: {fp32_o.get('perplexity', 0):.3f}", c_text),
+        (f" - Top-1: {fp32_o.get('top1_acc', 0):.2f}% | Top-5: {fp32_o.get('top5_acc', 0):.2f}%", c_text),
+        ("", c_text),
+        ("ONNX INT8 (62.24 MB, -73.6%):", c_top5),
+        (f" - Loss: {int8_o.get('loss', 0):.4f} | PPL: {int8_o.get('perplexity', 0):.3f}", c_text),
+        (f" - Top-1: {int8_o.get('top1_acc', 0):.2f}% | Top-5: {int8_o.get('top5_acc', 0):.2f}%", c_text),
+        ("", c_text),
+        (f"Delta Top-1: {delta.get('top1_diff_pct', 0):+.2f}% (Loss {delta.get('loss_diff', 0):+.4f})", c_top1),
+    ]
+    yc = ry1 + 30
+    for txt, col in info_lines:
+        if txt:
+            cv2.putText(canvas, txt, (rx1 + 14, yc), font, 0.44, col, 1, cv2.LINE_AA)
+        yc += 24
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    cv2.imwrite(out_path, canvas)
+    return out_path
+
+
+# Chuẩn hóa cấu trúc dữ liệu puzzle từ cả định dạng cũ và mới
+def _normalize_puzzle_data(raw_puzzle: dict) -> dict:
+    if not isinstance(raw_puzzle, dict) or not raw_puzzle:
+        return {}
+    if "by_band" in raw_puzzle:
+        return raw_puzzle
+    total_solved = 0
+    total_tested = 0
+    by_band = {}
+    for band_k, st in raw_puzzle.items():
+        if isinstance(st, dict) and "solved" in st:
+            n = int(st.get("total", st.get("tested", 0)))
+            s = int(st.get("solved", 0))
+            total_solved += s
+            total_tested += n
+            by_band[band_k] = {
+                "solved": s,
+                "total": n,
+                "accuracy": float(st.get("accuracy", 0.0)),
+            }
+    if not by_band:
+        return {}
+    return {
+        "overall_accuracy": round((total_solved / max(total_tested, 1)) * 100.0, 2),
+        "by_band": by_band,
+    }
+
 
 # Đọc các tệp JSON kết quả huấn luyện và benchmark để tái tạo toàn bộ biểu đồ báo cáo
 def generate_plots_from_json(
@@ -498,7 +683,9 @@ def generate_plots_from_json(
                     candidates.append(fpath)
 
     elo_items = []
-    puzzle_written = False
+    elo_subtitle = ""
+    hybrid_puzzle = None
+    pure_llm_puzzle_acc = None
 
     for fpath in candidates:
         try:
@@ -524,22 +711,64 @@ def generate_plots_from_json(
             )
             generated.append(saved)
 
-        elo_sum = data.get("elo_summary")
-        ladder = data.get("ladder_results") or []
-        if isinstance(elo_sum, dict) and elo_sum.get("estimated_elo") and len(ladder) > 0 and "puzzle" not in stem.lower():
-            elo_items.append({"label": _format_benchmark_label(stem), "elo": int(elo_sum["estimated_elo"])})
+        if isinstance(data.get("onnx_int8"), dict) and data["onnx_int8"].get("by_phase"):
+            q_out = _draw_quant_phase_chart(data, os.path.join(out_dir, "quant_phase_plot.png"))
+            if q_out:
+                generated.append(q_out)
 
-        if not puzzle_written and isinstance(data.get("puzzle_benchmark"), dict) and data["puzzle_benchmark"].get("by_band"):
-            p_out = _draw_puzzle_chart(data["puzzle_benchmark"], os.path.join(out_dir, "puzzle_benchmark_plot.png"))
-            if p_out:
-                generated.append(p_out)
-                puzzle_written = True
+        elo_ladder = data.get("elo_ladder") if isinstance(data.get("elo_ladder"), dict) else {}
+        elo_sum = elo_ladder.get("summary") or data.get("elo_summary")
+        ladder = elo_ladder.get("ladder") or data.get("ladder_results") or []
+        if (
+            isinstance(elo_sum, dict)
+            and elo_sum.get("estimated_elo")
+            and len(ladder) > 0
+            and "puzzle" not in stem.lower()
+            and "380ms" not in stem.lower()
+        ):
+            proto = elo_ladder.get("protocol") or {}
+            if proto and not elo_subtitle:
+                elo_subtitle = (
+                    f"Protocol: {proto.get('games_per_level', 100)} games/rung, "
+                    f"{proto.get('opening_plies', '4-6')} random openings, "
+                    f"SF {proto.get('sf_time_limit_ms', 50)}ms vs AI {proto.get('ai_time_budget_ms', '50ms')}"
+                )
+            elo_items.append(
+                {
+                    "label": _format_benchmark_label(stem),
+                    "elo": int(elo_sum["estimated_elo"]),
+                    "ci_low": elo_sum.get("ci_95_low"),
+                    "ci_high": elo_sum.get("ci_95_high"),
+                    "ci_hw": elo_sum.get("ci_95_half_width"),
+                }
+            )
+
+        norm_p = _normalize_puzzle_data(data.get("puzzle_benchmark"))
+        if norm_p:
+            if "pure_llm" in stem.lower():
+                pure_llm_puzzle_acc = norm_p["overall_accuracy"]
+            elif hybrid_puzzle is None:
+                hybrid_puzzle = norm_p
+
+    if hybrid_puzzle:
+        p_out = _draw_puzzle_chart(
+            hybrid_puzzle,
+            os.path.join(out_dir, "puzzle_benchmark_plot.png"),
+            pure_llm_overall=pure_llm_puzzle_acc,
+        )
+        if p_out:
+            generated.append(p_out)
 
     if elo_items:
-        e_out = _draw_elo_comparison_chart(elo_items, os.path.join(out_dir, "elo_comparison_plot.png"))
+        e_out = _draw_elo_comparison_chart(
+            elo_items,
+            os.path.join(out_dir, "elo_comparison_plot.png"),
+            subtitle=elo_subtitle,
+        )
         generated.append(e_out)
 
     return generated
+
 
 if __name__ == "__main__":
     import argparse

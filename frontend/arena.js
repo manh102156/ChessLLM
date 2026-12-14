@@ -616,7 +616,8 @@ function renderSetupOptions() {
     btn.className = `tier-btn ${d.id === app.lobby.aiDifficulty ? 'active' : ''}`;
     btn.dataset.value = d.id;
     const eloNum = d.elo_target ?? d.elo ?? '';
-    btn.innerHTML = `<div class="tier-name">${escapeHtml(d.label)}</div><div class="tier-elo">~${escapeHtml(eloNum)} Elo</div>`;
+    btn.title = `Elo tương đối so với Stockfish (cùng ngân sách thời gian): ~${eloNum} Elo SF`;
+    btn.innerHTML = `<div class="tier-name">${escapeHtml(d.label)}</div><div class="tier-elo">~${escapeHtml(eloNum)} Elo SF</div>`;
     btn.addEventListener('click', () => {
       app.lobby.aiDifficulty = d.id;
       tierGrid.querySelectorAll('.tier-btn').forEach((b) => b.classList.toggle('active', b.dataset.value === d.id));
@@ -654,7 +655,7 @@ function populateLabTierSelect() {
   for (const d of app.meta.difficulties) {
     const opt = document.createElement('option');
     opt.value = d.id;
-    opt.textContent = `${d.label} (~${d.elo_target ?? ''} Elo)`;
+    opt.textContent = `${d.label} (~${d.elo_target ?? ''} Elo SF)`;
     if (d.id === 'gm') opt.selected = true;
     sel.appendChild(opt);
   }

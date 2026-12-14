@@ -1,0 +1,90 @@
+{
+    "seed": 42,
+    "total_test_games": 45000,
+    "games_evaluated": 2000,
+    "onnx_int8": {
+        "games_evaluated": 2000,
+        "elapsed_sec": 53.54,
+        "avg_ms_per_game": 26.77,
+        "overall": {
+            "tokens": 175596,
+            "loss": 1.5171,
+            "perplexity": 4.559,
+            "top1_acc": 52.09,
+            "top3_acc": 79.37,
+            "top5_acc": 88.55
+        },
+        "by_phase": {
+            "opening_1_20": {
+                "tokens": 40000,
+                "loss": 1.1009,
+                "perplexity": 3.007,
+                "top1_acc": 62.73,
+                "top3_acc": 89.55,
+                "top5_acc": 96.01
+            },
+            "middlegame_21_60": {
+                "tokens": 74227,
+                "loss": 1.5899,
+                "perplexity": 4.903,
+                "top1_acc": 50.63,
+                "top3_acc": 77.81,
+                "top5_acc": 87.26
+            },
+            "endgame_61_plus": {
+                "tokens": 61369,
+                "loss": 1.7002,
+                "perplexity": 5.475,
+                "top1_acc": 46.92,
+                "top3_acc": 74.63,
+                "top5_acc": 85.26
+            }
+        }
+    },
+    "pytorch_fp32": {
+        "games_evaluated": 2000,
+        "elapsed_sec": 26.64,
+        "avg_ms_per_game": 13.32,
+        "overall": {
+            "tokens": 175596,
+            "loss": 1.5119,
+            "perplexity": 4.535,
+            "top1_acc": 52.22,
+            "top3_acc": 79.46,
+            "top5_acc": 88.64
+        },
+        "by_phase": {
+            "opening_1_20": {
+                "tokens": 40000,
+                "loss": 1.0987,
+                "perplexity": 3.0,
+                "top1_acc": 62.82,
+                "top3_acc": 89.54,
+                "top5_acc": 96.04
+            },
+            "middlegame_21_60": {
+                "tokens": 74227,
+                "loss": 1.5849,
+                "perplexity": 4.879,
+                "top1_acc": 50.81,
+                "top3_acc": 77.95,
+                "top5_acc": 87.36
+            },
+            "endgame_61_plus": {
+                "tokens": 61369,
+                "loss": 1.6928,
+                "perplexity": 5.435,
+                "top1_acc": 47.02,
+                "top3_acc": 74.7,
+                "top5_acc": 85.37
+            }
+        }
+    },
+    "quantization_delta_int8_minus_fp32": {
+        "loss_diff": 0.0052,
+        "ppl_diff": 0.024,
+        "top1_diff_pct": -0.13,
+        "top3_diff_pct": -0.09,
+        "top5_diff_pct": -0.09
+    }
+}
