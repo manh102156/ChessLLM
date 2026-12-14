@@ -1,3 +1,13 @@
+// Thoát ký tự HTML đặc biệt để ngăn chặn lỗ hổng XSS khi dựng DOM động
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.0.0-beta.8/+esm';
 import { Chessground } from 'https://cdn.jsdelivr.net/npm/chessground@9.2.1/+esm';
 import { initReviewModule } from '/static/review.js';
@@ -606,7 +616,7 @@ function renderSetupOptions() {
     btn.className = `tier-btn ${d.id === app.lobby.aiDifficulty ? 'active' : ''}`;
     btn.dataset.value = d.id;
     const eloNum = d.elo_target ?? d.elo ?? '';
-    btn.innerHTML = `<div class="tier-name">${d.label}</div><div class="tier-elo">~${eloNum} Elo</div>`;
+    btn.innerHTML = `<div class="tier-name">${escapeHtml(d.label)}</div><div class="tier-elo">~${escapeHtml(eloNum)} Elo</div>`;
     btn.addEventListener('click', () => {
       app.lobby.aiDifficulty = d.id;
       tierGrid.querySelectorAll('.tier-btn').forEach((b) => b.classList.toggle('active', b.dataset.value === d.id));
@@ -670,8 +680,8 @@ async function loadRecentGames() {
       const modeTag = g.mode === 'sf_vs_llm' ? 'Lab' : g.mode === 'pvp' ? 'PvP' : 'PvE';
       row.innerHTML = `
         <div>
-          <div class="game-item-title">${g.white_name} vs ${g.black_name} <span class="result-pill mono">${g.result}</span></div>
-          <div class="game-item-meta">${modeTag} · ${tcText} · ${g.plies} nước · ${TERMINATION_VI[g.termination] || g.termination}</div>
+          <div class="game-item-title">${escapeHtml(g.white_name)} vs ${escapeHtml(g.black_name)} <span class="result-pill mono">${escapeHtml(g.result)}</span></div>
+          <div class="game-item-meta">${escapeHtml(modeTag)} · ${escapeHtml(tcText)} · ${escapeHtml(g.plies)} nước · ${escapeHtml(TERMINATION_VI[g.termination] || g.termination)}</div>
         </div>
         <div class="game-item-actions">
           <button class="btn btn-sm btn-secondary btn-analyze-item">Phân tích</button>
@@ -815,7 +825,7 @@ function renderHintArrowsAndCards() {
     row.className = `hint-row ${app.selectedHintIdx === i ? 'selected' : ''}`;
     row.innerHTML = `
       <div class="hint-row-top">
-        <span><span class="hint-rank mono" style="color:${color}">#${i + 1}</span><strong class="mono">${h.san}</strong> <span class="muted mono">${h.uci}</span></span>
+        <span><span class="hint-rank mono" style="color:${color}">#${i + 1}</span><strong class="mono">${escapeHtml(h.san)}</strong> <span class="muted mono">${escapeHtml(h.uci)}</span></span>
         <span class="mono" style="color:${color}">${pct.toFixed(1)}%</span>
       </div>
       <div class="hint-bar-track"><div class="hint-bar-fill" style="width:${Math.max(pct, 2)}%;background:${color}"></div></div>

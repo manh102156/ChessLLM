@@ -1,3 +1,13 @@
+// Thoát ký tự HTML đặc biệt để ngăn chặn lỗ hổng XSS khi dựng DOM động
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.0.0-beta.8/+esm';
 import { Chessground } from 'https://cdn.jsdelivr.net/npm/chessground@9.2.1/+esm';
 
@@ -224,7 +234,7 @@ export function initReviewModule({ showToast, switchView, onGoLobby }) {
           const btn = document.createElement('button');
           btn.className = 'move-cell-btn';
           btn.dataset.ply = String(plyIdx);
-          btn.innerHTML = `<span>${plyObj.san}</span><span class="rev-dot dot-${plyObj.classification}" title="${plyObj.classification}"></span>`;
+          btn.innerHTML = `<span>${escapeHtml(plyObj.san)}</span><span class="rev-dot dot-${escapeHtml(plyObj.classification)}" title="${escapeHtml(plyObj.classification)}"></span>`;
           btn.addEventListener('click', () => { stopAutoPlay(); goToPly(plyIdx); });
           td.appendChild(btn);
         }
@@ -311,9 +321,9 @@ export function initReviewModule({ showToast, switchView, onGoLobby }) {
     const evalStr = formatEval(p.eval_cp, p.mate_in);
     const hasBetterMove = Boolean(p.best_san && p.best_uci && p.best_uci !== p.uci);
     const bestLine = hasBetterMove
-      ? `<div class="review-best-line">Nước đi tối ưu: <strong class="mono">${p.best_san}</strong></div>`
+      ? `<div class="review-best-line">Nước đi tối ưu: <strong class="mono">${escapeHtml(p.best_san)}</strong></div>`
       : '';
-    elInspBody.innerHTML = `<div>Đánh giá: <strong class="mono">${evalStr}</strong> · Mất điểm: <strong class="mono">${p.cpl} cp</strong> · Chính xác: <strong class="mono">${p.accuracy}%</strong></div>${bestLine}`;
+    elInspBody.innerHTML = `<div>Đánh giá: <strong class="mono">${escapeHtml(evalStr)}</strong> · Mất điểm: <strong class="mono">${escapeHtml(p.cpl)} cp</strong> · Chính xác: <strong class="mono">${escapeHtml(p.accuracy)}%</strong></div>${bestLine}`;
 
     renderEvalChart();
   }
@@ -402,7 +412,7 @@ export function initReviewModule({ showToast, switchView, onGoLobby }) {
       elLoading.classList.add('hidden');
       elContent.classList.remove('hidden');
 
-      const escSide = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const escSide = (s) => escapeHtml(s);
       if (elWhiteSide) elWhiteSide.innerHTML = `<svg class="piece-ico piece-ico-w" viewBox="2.5 4 19 18.5" aria-hidden="true"><path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z"/><rect x="5" y="18.8" width="14" height="2.4" rx="1"/></svg><span>${escSide(formatSideTitle('Trắng', currentHeaders.White))}</span>`;
       if (elBlackSide) elBlackSide.innerHTML = `<svg class="piece-ico piece-ico-b" viewBox="2.5 4 19 18.5" aria-hidden="true"><path d="M5 17h14l1.5-8.5-4.3 3L12 5.5 7.8 11.5l-4.3-3L5 17z"/><rect x="5" y="18.8" width="14" height="2.4" rx="1"/></svg><span>${escSide(formatSideTitle('Đen', currentHeaders.Black))}</span>`;
       const ws = data.summary?.white || {};

@@ -1,24 +1,28 @@
 import os
 import shutil
 import random
-import torch
-import torch.nn.functional as F
 import chess
 import chess.engine
 
 from config import Config
 from ai.tokenizer import ChessTokenizer
-from ai.network import ChessGPT
+
 
 # Bộ máy suy luận (Inference Engine) kết nối mạng Transformer ChessGPT với trạng thái bàn cờ
 class ChessLLMEngine:
-    # Khởi tạo mô hình ở chế độ đánh giá (eval), tự đọc model_config từ checkpoint và làm nóng nhân CUDA
+    # Khởi tạo mô hình ở chế độ đánh giá (eval), nạp lazy PyTorch và làm nóng nhân CUDA
     def __init__(
         self,
         checkpoint_path=Config.BEST_MODEL_PATH,
         vocab_path=Config.VOCAB_PATH,
         device=Config.DEVICE,
     ):
+        import torch
+        import torch.nn.functional as F
+        from ai.network import ChessGPT
+
+        self._torch = torch
+        self._F = F
         self.device = device
         if not os.path.exists(vocab_path):
             fallback_vocab = os.path.join(Config.CHECKPOINT_DIR, "vocab.json")
@@ -59,7 +63,6 @@ class ChessLLMEngine:
 
         self.model.eval()
 
-        # Warm-up 1 bước suy luận ngay khi khởi tạo để nạp sẵn toàn bộ DLL của CUDA/cuDNN
         if "cuda" in str(self.device):
             torch.backends.cuda.enable_cudnn_sdp(False)
             with torch.no_grad():
@@ -78,52 +81,53 @@ class ChessLLMEngine:
         ]
         if len(token_ids) > self.context_length:
             token_ids = token_ids[-self.context_length :]
-        return torch.tensor([token_ids], dtype=torch.long, device=self.device)
+        return self._torch.tensor([token_ids], dtype=self._torch.long, device=self.device)
 
     # Suy luận phân phối xác suất có điều chỉnh nhiệt độ (Temperature) và lọc Top-K nước đi hợp lệ
-    @torch.no_grad()
     def get_top_legal_moves(self, board: chess.Board, top_k=3, temperature=1.0):
         legal_moves = list(board.legal_moves)
         if not legal_moves:
             return []
 
+        torch = self._torch
+        F = self._F
         try:
-            x = self._get_context_tensor(board)
-            logits, _ = self.model(x)
-            next_token_logits = logits[0, -1, :] / max(temperature, 1e-5)
+            with torch.no_grad():
+                x = self._get_context_tensor(board)
+                logits, _ = self.model(x)
+                next_token_logits = logits[0, -1, :] / max(temperature, 1e-5)
 
-            # Kỹ thuật Masked Softmax: gán -inf cho các nước đi trái luật trước khi chuẩn hóa xác suất Softmax
-            legal_uci_map = {m.uci(): m for m in legal_moves}
-            legal_mask = torch.full_like(next_token_logits, float("-inf"))
-            valid_indices = []
-            for uci_str, move_obj in legal_uci_map.items():
-                if uci_str in self.tokenizer.token_to_id:
-                    tid = self.tokenizer.token_to_id[uci_str]
-                    logit_val = next_token_logits[tid]
-                    if move_obj.promotion is not None:
-                        board.push(move_obj)
-                        is_mate = board.is_checkmate()
-                        board.pop()
-                        if is_mate:
-                            logit_val = logit_val + 15.0
-                        elif move_obj.promotion == chess.QUEEN:
-                            logit_val = logit_val + 4.0
-                        else:
-                            logit_val = logit_val - 4.0
-                    legal_mask[tid] = logit_val
-                    valid_indices.append(tid)
+                legal_uci_map = {m.uci(): m for m in legal_moves}
+                legal_mask = torch.full_like(next_token_logits, float("-inf"))
+                valid_indices = []
+                for uci_str, move_obj in legal_uci_map.items():
+                    if uci_str in self.tokenizer.token_to_id:
+                        tid = self.tokenizer.token_to_id[uci_str]
+                        logit_val = next_token_logits[tid]
+                        if move_obj.promotion is not None:
+                            board.push(move_obj)
+                            is_mate = board.is_checkmate()
+                            board.pop()
+                            if is_mate:
+                                logit_val = logit_val + 15.0
+                            elif move_obj.promotion == chess.QUEEN:
+                                logit_val = logit_val + 4.0
+                            else:
+                                logit_val = logit_val - 4.0
+                        legal_mask[tid] = logit_val
+                        valid_indices.append(tid)
 
-            if valid_indices:
-                probs = F.softmax(legal_mask, dim=-1)
-                k = min(top_k, len(valid_indices))
-                top_probs, top_ids = torch.topk(probs, k=k)
+                if valid_indices:
+                    probs = F.softmax(legal_mask, dim=-1)
+                    k = min(top_k, len(valid_indices))
+                    top_probs, top_ids = torch.topk(probs, k=k)
 
-                results = []
-                for prob, tid in zip(top_probs.tolist(), top_ids.tolist()):
-                    uci_str = self.tokenizer.id_to_token[tid]
-                    san_str = board.san(legal_uci_map[uci_str])
-                    results.append((uci_str, san_str, float(prob)))
-                return results
+                    results = []
+                    for prob, tid in zip(top_probs.tolist(), top_ids.tolist()):
+                        uci_str = self.tokenizer.id_to_token[tid]
+                        san_str = board.san(legal_uci_map[uci_str])
+                        results.append((uci_str, san_str, float(prob)))
+                    return results
         except Exception:
             pass
 
@@ -169,6 +173,7 @@ class ChessLLMEngine:
                 best_candidates.append(move)
 
         return random.choice(best_candidates)
+
 
 # Lớp điều khiển đối thủ Stockfish theo mốc Elo phục vụ kiểm thử thang đo Calibration Ladder
 class OpponentBot:
