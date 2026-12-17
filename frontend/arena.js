@@ -2119,7 +2119,7 @@ window.addEventListener('keydown', (ev) => {
 });
 
 
-// ===== TÀI KHOẢN, HỒ SƠ ELO & LỌC LỊCH SỬ CÁ NHÂN (v2.2) =====
+// Quản lý tài khoản, hồ sơ Elo và lọc lịch sử cá nhân
 function getAuthHeaders() {
   return app.authToken ? { Authorization: `Bearer ${app.authToken}` } : {};
 }

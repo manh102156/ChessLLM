@@ -1,5 +1,3 @@
-"""Xác thực tài khoản gọn nhẹ (PBKDF2-SHA256 + HMAC token) và tính toán Elo chuẩn."""
-
 import base64
 import hashlib
 import hmac
@@ -12,21 +10,20 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,20}$")
-_TOKEN_TTL_SEC = 30 * 24 * 3600  # 30 ngày
+_TOKEN_TTL_SEC = 30 * 24 * 3600
 _PBKDF2_ITERS = 200_000
 
 
+# Lấy khóa bí mật ký token ổn định từ biến môi trường, DATABASE_URL hoặc tệp cục bộ
 def _get_secret_key() -> bytes:
     env_key = os.environ.get("CHESSLLM_SECRET_KEY", "").strip()
     if env_key:
         return env_key.encode("utf-8")
 
-    # Nếu deploy có DATABASE_URL (Neon/Render), dẫn xuất khóa ổn định để token không mất khi server ngủ đông
     db_url = os.environ.get("DATABASE_URL", "").strip()
     if db_url:
         return hashlib.sha256(f"chessllm-jwt::{db_url}".encode("utf-8")).digest()
 
-    # Fallback local: lưu khóa bí mật vào data/.secret_key
     key_file = Path("data/.secret_key")
     try:
         key_file.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +42,7 @@ def validate_username(username: str) -> str:
     cleaned = (username or "").strip()
     if not _USERNAME_RE.match(cleaned):
         raise ValueError(
-            "Tên đăng nhập dài 3–20 ký tự, chỉ gồm chữ cái, số và ký tự _ . -"
+            "Tên đăng nhập dài 3-20 ký tự, chỉ gồm chữ cái, số và ký tự _ . -"
         )
     return cleaned
 
@@ -56,6 +53,7 @@ def validate_password(password: str) -> str:
     return password
 
 
+# Băm mật khẩu bằng PBKDF2-SHA256 kèm salt ngẫu nhiên 16 byte
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
     dk = hashlib.pbkdf2_hmac(
@@ -87,6 +85,7 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + pad)
 
 
+# Tạo token phiên không trạng thái ký bằng HMAC-SHA256 có thời hạn 30 ngày
 def create_access_token(user_id: str, username: str) -> str:
     now = int(time.time())
     payload = {
@@ -133,9 +132,9 @@ def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     return None
 
 
+# Tính biến thiên Elo chuẩn theo công thức Arpad Elo (score_a nhận 1.0, 0.5 hoặc 0.0)
 def calculate_elo_delta(
     rating_a: int, rating_b: int, score_a: float, k_factor: int = 32
 ) -> int:
-    """Tính thay đổi Elo chuẩn theo công thức Arpad Elo (score_a: 1.0 thắng, 0.5 hòa, 0.0 thua)."""
     expected = 1.0 / (1.0 + 10.0 ** ((rating_b - rating_a) / 400.0))
     return int(round(k_factor * (score_a - expected)))

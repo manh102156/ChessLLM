@@ -13,7 +13,7 @@ import chess.pgn
 try:
     import psycopg
     from psycopg.rows import dict_row
-except ImportError:  # pragma: no cover - local dev không cài psycopg vẫn chạy SQLite bình thường
+except ImportError:
     psycopg = None
     dict_row = None
 
@@ -179,7 +179,6 @@ class GameDB:
                 "CREATE INDEX IF NOT EXISTS idx_users_elo ON users(elo DESC)"
             )
 
-    # ===== QUẢN LÝ NGƯỜI DÙNG & HỒ SƠ ELO =====
 
     @staticmethod
     def _row_to_user(row: Any, include_hash: bool = False) -> Dict[str, Any]:
@@ -294,7 +293,6 @@ class GameDB:
             ).fetchall()
         return [self._row_to_user(r, include_hash=False) for r in rows]
 
-    # ===== QUẢN LÝ LỊCH SỬ VÁN ĐẤU & CACHE PHÂN TÍCH =====
 
     def save_game(
         self,

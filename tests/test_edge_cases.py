@@ -224,20 +224,16 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
 
+# Kiểm tra đăng ký, đăng nhập, cập nhật Elo tự động và lọc lịch sử ván đấu cá nhân
 def test_auth_profile_elo_and_personal_games(tmp_path):
-    """Kiểm thử đăng ký, đăng nhập, cập nhật Elo tự động và lọc ván đấu cá nhân (v2.2)."""
     from fastapi.testclient import TestClient
     import backend.app as app_module
     from backend.db import GameDB
 
     with TestClient(app_module.app) as client:
-        # Dùng DB tạm riêng cho test để không làm bẩn data local
         orig_db = app_module.STATE.db
-        app_module.STATE.db = GameDB(
-            db_path=str(tmp_path / "test_v22.db"), database_url=""
-        )
+        app_module.STATE.db = GameDB(db_path=str(tmp_path / "test_v22.db"), database_url="")
         try:
-            # 1. Đăng ký thành công
             r_reg = client.post(
                 "/api/auth/register",
                 json={"username": "Manh_Tester", "password": "secret123"},
@@ -248,21 +244,16 @@ def test_auth_profile_elo_and_personal_games(tmp_path):
             assert reg_data["user"]["username"] == "Manh_Tester"
             assert reg_data["user"]["elo"] == 1200
 
-            # 2. Trùng tên đăng nhập (không phân biệt hoa thường) bị từ chối 409
             r_dup = client.post(
                 "/api/auth/register",
                 json={"username": "manh_tester", "password": "secret123"},
             )
             assert r_dup.status_code == 409
 
-            # 3. Đăng nhập đúng & sai mật khẩu
-            assert (
-                client.post(
-                    "/api/auth/login",
-                    json={"username": "Manh_Tester", "password": "wrongpass"},
-                ).status_code
-                == 401
-            )
+            assert client.post(
+                "/api/auth/login",
+                json={"username": "Manh_Tester", "password": "wrongpass"},
+            ).status_code == 401
             r_login = client.post(
                 "/api/auth/login",
                 json={"username": "Manh_Tester", "password": "secret123"},
@@ -270,12 +261,10 @@ def test_auth_profile_elo_and_personal_games(tmp_path):
             assert r_login.status_code == 200
             headers = {"Authorization": f"Bearer {token}"}
 
-            # 4. /api/auth/me trả về đúng hồ sơ
             r_me = client.get("/api/auth/me", headers=headers)
             assert r_me.status_code == 200
             assert r_me.json()["elo"] == 1200
 
-            # 5. Lưu ván thắng trước AI Beginner (~1200) -> Elo tăng +16
             r_save = client.post(
                 "/api/games",
                 headers=headers,
@@ -298,7 +287,6 @@ def test_auth_profile_elo_and_personal_games(tmp_path):
             assert saved["user"]["wins"] == 1
             game_id = saved["id"]
 
-            # 6. Lưu thêm 1 ván ẩn danh (guest) để kiểm tra bộ lọc mine=true
             client.post(
                 "/api/games",
                 json={
@@ -318,7 +306,6 @@ def test_auth_profile_elo_and_personal_games(tmp_path):
             assert len(my_games) == 1
             assert my_games[0]["id"] == game_id
 
-            # 7. Bảng xếp hạng & xóa ván
             lb = client.get("/api/leaderboard").json()
             assert len(lb) == 1 and lb[0]["elo"] == 1216
             assert client.delete(f"/api/games/{game_id}").status_code == 200
