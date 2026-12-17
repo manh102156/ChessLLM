@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Set
 import chess
 from fastapi import WebSocket
 
+from backend.auth import calculate_elo_delta
 from backend.db import GameDB
 from backend.schemas import TIME_CONTROLS
 
@@ -24,6 +25,7 @@ class PlayerSlot:
     color: str  # "white" | "black"
     token: str = ""
     name: str = ""
+    user_id: Optional[str] = None
     ws: Optional[WebSocket] = None
     connected: bool = False
     ready: bool = False
@@ -191,20 +193,49 @@ class PvPRoom:
             if slot.disconnect_task and not slot.disconnect_task.done():
                 slot.disconnect_task.cancel()
 
-        # Lưu tự động ván PvP vào SQLite nếu đã đi ít nhất 1 nước
+        # Lưu tự động ván PvP vào CSDL và cập nhật Elo nếu người chơi có đăng nhập
+        white_uid = self.players["white"].user_id
+        black_uid = self.players["black"].user_id
+        elo_deltas: Dict[str, Optional[int]] = {"white": None, "black": None}
         if self.moves_uci and self.saved_game_id is None:
-            self.saved_game_id = await asyncio.to_thread(
-                self.db.save_game,
-                "pvp",
-                self.players["white"].name or "Trắng",
-                self.players["black"].name or "Đen",
-                None,
-                self.time_control,
-                result,
-                termination,
-                list(self.moves_uci),
-                None,
-                self.initial_sec,
+            def _persist_pvp():
+                w_delta: Optional[int] = None
+                b_delta: Optional[int] = None
+                if result in ("1-0", "0-1", "1/2-1/2") and (white_uid or black_uid):
+                    w_user = self.db.get_user_by_id(white_uid) if white_uid else None
+                    b_user = self.db.get_user_by_id(black_uid) if black_uid else None
+                    w_elo = w_user["elo"] if w_user else 1200
+                    b_elo = b_user["elo"] if b_user else 1200
+                    w_score = 1.0 if result == "1-0" else (0.5 if result == "1/2-1/2" else 0.0)
+                    b_score = 1.0 - w_score
+                    if w_user and (not b_user or w_user["id"] != b_user["id"]):
+                        w_delta = calculate_elo_delta(w_elo, b_elo, w_score)
+                        w_out = "win" if w_score == 1.0 else ("draw" if w_score == 0.5 else "loss")
+                        self.db.update_user_after_game(w_user["id"], w_delta, w_out)
+                    if b_user and (not w_user or w_user["id"] != b_user["id"]):
+                        b_delta = calculate_elo_delta(b_elo, w_elo, b_score)
+                        b_out = "win" if b_score == 1.0 else ("draw" if b_score == 0.5 else "loss")
+                        self.db.update_user_after_game(b_user["id"], b_delta, b_out)
+                gid = self.db.save_game(
+                    mode="pvp",
+                    white_name=self.players["white"].name or "Trắng",
+                    black_name=self.players["black"].name or "Đen",
+                    difficulty=None,
+                    time_control=self.time_control,
+                    result=result,
+                    termination=termination,
+                    moves_uci=list(self.moves_uci),
+                    pgn=None,
+                    time_control_sec=self.initial_sec,
+                    white_user_id=white_uid,
+                    black_user_id=black_uid,
+                    white_elo_delta=w_delta,
+                    black_elo_delta=b_delta,
+                )
+                return gid, w_delta, b_delta
+
+            self.saved_game_id, elo_deltas["white"], elo_deltas["black"] = (
+                await asyncio.to_thread(_persist_pvp)
             )
 
         await self.broadcast(
@@ -213,12 +244,17 @@ class PvPRoom:
                 "result": self.result,
                 "termination": self.termination,
                 "saved_game_id": self.saved_game_id,
+                "elo_deltas": elo_deltas,
                 "state": self.snapshot(),
             }
         )
 
     async def join(
-        self, ws: WebSocket, token: Optional[str] = None, name: Optional[str] = None
+        self,
+        ws: WebSocket,
+        token: Optional[str] = None,
+        name: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> dict:
         async with self.lock:
             role = "spectator"
@@ -230,6 +266,8 @@ class PvPRoom:
                         assigned_token = token
                         slot.ws = ws
                         slot.connected = True
+                        if user_id:
+                            slot.user_id = user_id
                         if slot.disconnect_task and not slot.disconnect_task.done():
                             slot.disconnect_task.cancel()
                             slot.disconnect_task = None
@@ -249,6 +287,8 @@ class PvPRoom:
                         )
                         slot.ws = ws
                         slot.connected = True
+                        if user_id:
+                            slot.user_id = user_id
                         break
 
             if role == "spectator":

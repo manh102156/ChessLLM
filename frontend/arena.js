@@ -146,6 +146,11 @@ const app = {
   clockTimer: null,
   pendingPromo: null,
   lastSavedGameId: null,
+  authToken: localStorage.getItem('chessllm_auth_token') || null,
+  authUser: null,
+  authMode: 'login',
+  historyMineOnly: false,
+  lastEloDelta: null,
   lastResult: null,
   lastTermination: null,
   ws: null,
@@ -665,10 +670,16 @@ async function loadRecentGames() {
   const listEl = document.getElementById('recent-games-list');
   if (!listEl) return;
   try {
-    const resp = await fetch('/api/games?limit=25');
+    const mineParam = app.historyMineOnly && app.authToken ? '&mine=true' : '';
+    const resp = await fetch(`/api/games?limit=25${mineParam}`, {
+      headers: getAuthHeaders(),
+    });
     const games = await resp.json();
     if (!games.length) {
-      listEl.innerHTML = '<div class="empty-state">Chưa có ván đấu nào được lưu.</div>';
+      const emptyMsg = app.historyMineOnly
+        ? 'Bạn chưa có ván đấu nào được lưu.'
+        : 'Chưa có ván đấu nào được lưu.';
+      listEl.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
       return;
     }
     listEl.innerHTML = '';
@@ -681,7 +692,7 @@ async function loadRecentGames() {
       const modeTag = g.mode === 'sf_vs_llm' ? 'Lab' : g.mode === 'pvp' ? 'PvP' : 'PvE';
       row.innerHTML = `
         <div>
-          <div class="game-item-title">${escapeHtml(g.white_name)} vs ${escapeHtml(g.black_name)} <span class="result-pill mono">${escapeHtml(g.result)}</span></div>
+          <div class="game-item-title">${escapeHtml(g.white_name)} vs ${escapeHtml(g.black_name)} <span class="result-pill mono">${escapeHtml(g.result)}</span>${formatGameEloTag(g)}</div>
           <div class="game-item-meta">${escapeHtml(modeTag)} · ${escapeHtml(tcText)} · ${escapeHtml(g.plies)} nước · ${escapeHtml(TERMINATION_VI[g.termination] || g.termination)}</div>
         </div>
         <div class="game-item-actions">
@@ -890,9 +901,10 @@ function toggleHintsMode() {
 function getSideNames() {
   if (app.mode === 'ai') {
     const llmName = `ChessLLM (${app.aiDifficultyLabel})`;
+    const myName = app.authUser ? app.authUser.username : 'Bạn';
     return app.playerColor === 'white'
-      ? { white: 'Bạn', black: llmName }
-      : { white: llmName, black: 'Bạn' };
+      ? { white: myName, black: llmName }
+      : { white: llmName, black: myName };
   }
   if (app.mode === 'sf_vs_llm') {
     const llmName = `ChessLLM (${app.lab.llmLabel})`;
@@ -1359,7 +1371,7 @@ async function finishLocalMatch(result, termination) {
     try {
       const resp = await fetch('/api/games', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({
           mode: app.mode,
           white_name: names.white,
@@ -1369,10 +1381,16 @@ async function finishLocalMatch(result, termination) {
           result,
           termination,
           moves: app.movesUci,
+          player_color: app.mode === 'ai' ? app.playerColor : null,
         }),
       });
       const saved = await resp.json();
       if (resp.ok && saved.id) app.lastSavedGameId = saved.id;
+      if (resp.ok && saved.user) {
+        app.authUser = saved.user;
+        syncAuthUI();
+      }
+      app.lastEloDelta = typeof saved.elo_delta === 'number' ? saved.elo_delta : null;
     } catch {
       // ignore
     }
@@ -1562,7 +1580,9 @@ function connectPvPRoom(roomId, token = null, name = '', opts = {}) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const qs = new URLSearchParams();
   if (savedToken) qs.set('token', savedToken);
-  if (displayName) qs.set('name', displayName);
+  const finalName = displayName || (app.authUser ? app.authUser.username : '');
+  if (finalName) qs.set('name', finalName);
+  if (app.authToken) qs.set('auth_token', app.authToken);
   const wsUrl = `${proto}//${location.host}/ws/room/${code}?${qs.toString()}`;
 
   switchView('arena');
@@ -1756,6 +1776,17 @@ function openGameOverModal(result, termination) {
   if (result === '1-0') desc = 'Quân Trắng giành chiến thắng.';
   else if (result === '0-1') desc = 'Quân Đen giành chiến thắng.';
   document.getElementById('modal-result-desc').textContent = desc;
+  const eloBadge = document.getElementById('modal-elo-badge');
+  if (eloBadge) {
+    if (app.authUser && typeof app.lastEloDelta === 'number') {
+      const sign = app.lastEloDelta > 0 ? '+' : '';
+      const cls = app.lastEloDelta > 0 ? 'pos' : app.lastEloDelta < 0 ? 'neg' : 'neu';
+      eloBadge.className = `elo-delta-badge mono ${cls}`;
+      eloBadge.textContent = `Elo: ${app.authUser.elo} (${sign}${app.lastEloDelta})`;
+    } else {
+      eloBadge.className = 'elo-delta-badge mono hidden';
+    }
+  }
   document.getElementById('btn-modal-rematch').classList.toggle('hidden', app.mode === 'pvp');
   document.getElementById('gameover-modal').classList.remove('hidden');
 }
@@ -2087,9 +2118,207 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
+
+// ===== TÀI KHOẢN, HỒ SƠ ELO & LỌC LỊCH SỬ CÁ NHÂN (v2.2) =====
+function getAuthHeaders() {
+  return app.authToken ? { Authorization: `Bearer ${app.authToken}` } : {};
+}
+
+function formatGameEloTag(g) {
+  const delta = g.white_elo_delta ?? g.black_elo_delta;
+  if (typeof delta !== 'number') return '';
+  const sign = delta > 0 ? '+' : '';
+  const cls = delta >= 0 ? 'pos' : 'neg';
+  return `<span class="elo-mini-tag mono ${cls}">${sign}${delta}</span>`;
+}
+
+function syncAuthUI() {
+  const topBtn = document.getElementById('btn-auth-topbar');
+  const lobBtn = document.getElementById('btn-auth-lobby');
+  const topLbl = document.getElementById('auth-topbar-label');
+  const lobLbl = document.getElementById('auth-lobby-label');
+  const filterTabs = document.getElementById('history-filter-tabs');
+  const pvpNameInput = document.getElementById('pvp-creator-name');
+
+  if (app.authUser) {
+    const label = `${app.authUser.username} · ${app.authUser.elo}`;
+    if (topLbl) topLbl.textContent = label;
+    if (lobLbl) lobLbl.textContent = label;
+    topBtn?.classList.add('is-logged-in');
+    lobBtn?.classList.add('is-logged-in');
+    filterTabs?.classList.remove('hidden');
+    if (pvpNameInput && (!pvpNameInput.value || pvpNameInput.value === 'Người chơi 1')) {
+      pvpNameInput.value = app.authUser.username;
+    }
+  } else {
+    if (topLbl) topLbl.textContent = 'Đăng nhập';
+    if (lobLbl) lobLbl.textContent = 'Đăng nhập';
+    topBtn?.classList.remove('is-logged-in');
+    lobBtn?.classList.remove('is-logged-in');
+    filterTabs?.classList.add('hidden');
+    app.historyMineOnly = false;
+  }
+}
+
+async function restoreAuthSession() {
+  if (!app.authToken) {
+    syncAuthUI();
+    return;
+  }
+  try {
+    const resp = await fetch('/api/auth/me', { headers: getAuthHeaders() });
+    if (resp.ok) {
+      app.authUser = await resp.json();
+    } else {
+      app.authToken = null;
+      app.authUser = null;
+      localStorage.removeItem('chessllm_auth_token');
+    }
+  } catch {
+    // Giữ nguyên trạng thái nếu mất kết nối tạm thời
+  }
+  syncAuthUI();
+}
+
+function setAuthModalMode(mode) {
+  app.authMode = mode === 'register' ? 'register' : 'login';
+  const isReg = app.authMode === 'register';
+  document.getElementById('tab-auth-login')?.classList.toggle('active', !isReg);
+  document.getElementById('tab-auth-register')?.classList.toggle('active', isReg);
+  document.getElementById('auth-modal-title').textContent = isReg
+    ? 'Tạo tài khoản mới'
+    : 'Đăng nhập ChessLLM';
+  document.getElementById('btn-auth-submit').textContent = isReg ? 'Đăng ký' : 'Đăng nhập';
+  document.getElementById('auth-error-msg')?.classList.add('hidden');
+}
+
+function openAuthOrProfile() {
+  if (app.authUser) {
+    openProfileModal();
+  } else {
+    setAuthModalMode('login');
+    document.getElementById('auth-modal')?.classList.remove('hidden');
+    document.getElementById('auth-username')?.focus();
+  }
+}
+
+async function openProfileModal() {
+  if (!app.authUser) return;
+  await restoreAuthSession();
+  if (!app.authUser) return;
+  document.getElementById('profile-username').textContent = app.authUser.username;
+  document.getElementById('profile-elo').textContent = String(app.authUser.elo);
+  document.getElementById('profile-games').textContent = String(app.authUser.games_played);
+  document.getElementById('profile-wins').textContent = String(app.authUser.wins);
+  document.getElementById('profile-draws').textContent = String(app.authUser.draws);
+  document.getElementById('profile-losses').textContent = String(app.authUser.losses);
+  document.getElementById('profile-modal')?.classList.remove('hidden');
+
+  const lbEl = document.getElementById('profile-leaderboard');
+  if (lbEl) {
+    try {
+      const resp = await fetch('/api/leaderboard?limit=8');
+      const rows = await resp.json();
+      if (!rows.length) {
+        lbEl.innerHTML = '<div class="empty-state">Chưa có kỳ thủ nào.</div>';
+      } else {
+        lbEl.innerHTML = rows
+          .map((u, idx) => {
+            const isMe = app.authUser && u.id === app.authUser.id;
+            return `<div class="lb-row ${isMe ? 'is-me' : ''}">
+              <span>#${idx + 1} ${escapeHtml(u.username)}</span>
+              <span class="mono">${escapeHtml(u.elo)} Elo (${escapeHtml(u.wins)}W/${escapeHtml(u.draws)}D/${escapeHtml(u.losses)}L)</span>
+            </div>`;
+          })
+          .join('');
+      }
+    } catch {
+      lbEl.innerHTML = '<div class="empty-state">Không tải được bảng xếp hạng.</div>';
+    }
+  }
+}
+
+function initAuthControls() {
+  document.getElementById('btn-auth-topbar')?.addEventListener('click', openAuthOrProfile);
+  document.getElementById('btn-auth-lobby')?.addEventListener('click', openAuthOrProfile);
+  document.getElementById('btn-close-auth')?.addEventListener('click', () => {
+    document.getElementById('auth-modal')?.classList.add('hidden');
+  });
+  document.getElementById('btn-close-profile')?.addEventListener('click', () => {
+    document.getElementById('profile-modal')?.classList.add('hidden');
+  });
+  document.getElementById('tab-auth-login')?.addEventListener('click', () => setAuthModalMode('login'));
+  document.getElementById('tab-auth-register')?.addEventListener('click', () => setAuthModalMode('register'));
+
+  document.getElementById('auth-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const errEl = document.getElementById('auth-error-msg');
+    const submitBtn = document.getElementById('btn-auth-submit');
+    const username = document.getElementById('auth-username').value.trim();
+    const password = document.getElementById('auth-password').value;
+    errEl.classList.add('hidden');
+    submitBtn.disabled = true;
+    try {
+      const endpoint = app.authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.detail || 'Xác thực thất bại.');
+      }
+      app.authToken = data.token;
+      app.authUser = data.user;
+      localStorage.setItem('chessllm_auth_token', data.token);
+      syncAuthUI();
+      document.getElementById('auth-modal')?.classList.add('hidden');
+      document.getElementById('auth-password').value = '';
+      showToast(`Chào mừng ${data.user.username} (${data.user.elo} Elo)!`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-profile-logout')?.addEventListener('click', () => {
+    app.authToken = null;
+    app.authUser = null;
+    app.historyMineOnly = false;
+    localStorage.removeItem('chessllm_auth_token');
+    syncAuthUI();
+    document.getElementById('profile-modal')?.classList.add('hidden');
+    showToast('Đã đăng xuất.');
+  });
+
+  document.getElementById('btn-profile-my-games')?.addEventListener('click', () => {
+    document.getElementById('profile-modal')?.classList.add('hidden');
+    app.historyMineOnly = true;
+    document.querySelectorAll('#history-filter-tabs .history-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.filter === 'mine');
+    });
+    openAnalyzerScreen();
+  });
+
+  document.querySelectorAll('#history-filter-tabs .history-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      app.historyMineOnly = btn.dataset.filter === 'mine';
+      document.querySelectorAll('#history-filter-tabs .history-tab').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      loadRecentGames();
+    });
+  });
+}
+
 // KHỞI ĐỘNG
 (async function bootstrap() {
   initPuzzleLobby();
+  initAuthControls();
+  await restoreAuthSession();
   await loadMeta();
   const m = location.pathname.match(/^\/room\/([A-Za-z0-9]+)/);
   if (m) {

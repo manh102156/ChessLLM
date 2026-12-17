@@ -32,6 +32,10 @@
           <line x1="19" y1="12" x2="5" y2="12" />
           <polyline points="12 19 5 12 12 5" />
         </svg><span>Về sảnh</span></button>
+      <button class="btn btn-secondary btn-sm auth-pill" id="btn-auth-topbar" title="Tài khoản &amp; Hồ sơ Elo">
+        <svg class="ui-icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span id="auth-topbar-label">Đăng nhập</span>
+      </button>
       <button class="icon-btn" id="btn-help-toggle" title="Phím tắt"><svg class="ui-icon" viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="10" />
           <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
@@ -48,6 +52,10 @@
         <div class="puzzle-bg-glow" aria-hidden="true"></div>
         <div class="puzzle-bg-rings" aria-hidden="true"></div>
 
+        <button class="btn btn-secondary btn-sm auth-pill puzzle-auth-float" id="btn-auth-lobby" title="Tài khoản &amp; Hồ sơ Elo">
+          <svg class="ui-icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span id="auth-lobby-label">Đăng nhập</span>
+        </button>
         <button class="icon-btn puzzle-help-float" id="btn-lobby-help" title="Phím tắt">
           <svg class="ui-icon" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="10" />
@@ -289,8 +297,12 @@
 
         <div class="card history-card">
           <div class="card-header row-between">
-            <div>
+            <div class="history-header-left">
               <span class="card-badge badge-slate">Lịch sử đấu</span>
+              <div class="history-filter-tabs hidden" id="history-filter-tabs">
+                <button type="button" class="history-tab active" data-filter="all">Tất cả</button>
+                <button type="button" class="history-tab" data-filter="mine">Ván của tôi</button>
+              </div>
             </div>
             <button class="btn btn-ghost btn-sm" id="btn-refresh-games">Làm mới</button>
           </div>
@@ -564,6 +576,7 @@
       <div class="modal-result mono" id="modal-result-score">1 - 0</div>
       <h3 id="modal-result-title">Chiếu hết!</h3>
       <p class="muted" id="modal-result-desc">Trắng giành chiến thắng.</p>
+      <div class="elo-delta-badge mono hidden" id="modal-elo-badge"></div>
       <div class="modal-actions">
         <button class="btn btn-amber btn-lg" id="btn-modal-analyze">Phân tích ván đấu</button>
         <div class="modal-sub-actions">
@@ -696,6 +709,83 @@
       <div class="modal-sub-actions" id="pvp-ready-actions" style="margin-top:14px">
         <button class="btn btn-secondary" id="btn-pvp-leave-ready">Rời phòng</button>
         <button class="btn btn-primary" id="btn-pvp-ready">Sẵn sàng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ĐĂNG NHẬP / ĐĂNG KÝ -->
+  <div class="modal-backdrop hidden" id="auth-modal">
+    <div class="modal-card auth-card">
+      <div class="row-between">
+        <div>
+          <span class="card-badge badge-green">Tài khoản</span>
+          <h3 id="auth-modal-title" style="margin:4px 0 0">Đăng nhập ChessLLM</h3>
+        </div>
+        <button class="btn btn-ghost btn-xs btn-icon-only" id="btn-close-auth"><svg class="ui-icon" viewBox="0 0 24 24">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg></button>
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" id="tab-auth-login" data-mode="login">Đăng nhập</button>
+        <button type="button" class="auth-tab" id="tab-auth-register" data-mode="register">Đăng ký</button>
+      </div>
+
+      <form id="auth-form" class="auth-form">
+        <div class="form-group">
+          <label for="auth-username">Tên đăng nhập</label>
+          <input type="text" id="auth-username" class="input" maxlength="20" minlength="3"
+            autocomplete="username" placeholder="VD: manh_chess (3–20 ký tự)" required />
+        </div>
+        <div class="form-group">
+          <label for="auth-password">Mật khẩu</label>
+          <input type="password" id="auth-password" class="input" maxlength="72" minlength="6"
+            autocomplete="current-password" placeholder="Tối thiểu 6 ký tự" required />
+        </div>
+        <div class="auth-error hidden" id="auth-error-msg"></div>
+        <button type="submit" class="btn btn-primary btn-lg" id="btn-auth-submit">Đăng nhập</button>
+        <p class="muted auth-note">Tài khoản lưu lịch sử ván đấu cá nhân và tự động tính Elo sau mỗi trận.</p>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL HỒ SƠ NGƯỜI DÙNG & BẢNG XẾP HẠNG -->
+  <div class="modal-backdrop hidden" id="profile-modal">
+    <div class="modal-card profile-card">
+      <div class="row-between">
+        <div>
+          <span class="card-badge badge-green">Hồ sơ kỳ thủ</span>
+          <h3 id="profile-username" style="margin:4px 0 0">—</h3>
+        </div>
+        <button class="btn btn-ghost btn-xs btn-icon-only" id="btn-close-profile"><svg class="ui-icon" viewBox="0 0 24 24">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg></button>
+      </div>
+
+      <div class="profile-elo-hero">
+        <span class="muted">Elo hiện tại</span>
+        <div class="profile-elo-val mono" id="profile-elo">1200</div>
+      </div>
+
+      <div class="profile-stats-grid mono">
+        <div class="profile-stat"><span>Số trận</span><strong id="profile-games">0</strong></div>
+        <div class="profile-stat stat-win"><span>Thắng</span><strong id="profile-wins">0</strong></div>
+        <div class="profile-stat"><span>Hòa</span><strong id="profile-draws">0</strong></div>
+        <div class="profile-stat stat-loss"><span>Thua</span><strong id="profile-losses">0</strong></div>
+      </div>
+
+      <div class="profile-lb-section">
+        <div class="profile-lb-title">Bảng xếp hạng Elo</div>
+        <div class="leaderboard-list" id="profile-leaderboard">
+          <div class="empty-state">Đang tải...</div>
+        </div>
+      </div>
+
+      <div class="modal-sub-actions" style="margin-top:16px">
+        <button class="btn btn-secondary" id="btn-profile-my-games">Ván đấu của tôi</button>
+        <button class="btn btn-danger" id="btn-profile-logout">Đăng xuất</button>
       </div>
     </div>
   </div>

@@ -11,7 +11,7 @@ from typing import List, Optional, Tuple
 import chess
 import chess.engine
 import chess.pgn
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -20,15 +20,29 @@ from config import Config
 from ai.analyzer import PostGameAnalyzer
 from ai.onnx_engine import ChessONNXEngine
 from game.tactical_ai import (
+    DIFFICULTY_PROFILES,
     get_public_difficulty_profiles,
     is_cpp_search_available,
     resolve_difficulty,
     select_tactical_move,
 )
+from backend.auth import (
+    calculate_elo_delta,
+    create_access_token,
+    extract_bearer_token,
+    hash_password,
+    validate_password,
+    validate_username,
+    verify_access_token,
+    verify_password,
+)
 from backend.db import GameDB
 from backend.rooms import RoomManager
 from backend.schemas import (
     AIMoveRequest,
+    AuthRequest,
+    AuthResponse,
+    UserPublic,
     AIMoveResponse,
     AnalyzeRequest,
     CreateRoomRequest,
@@ -151,7 +165,8 @@ async def lifespan(app: FastAPI):
     print(
         f"[Startup] ONNX={'OK' if STATE.engine else 'MISSING'} | "
         f"C++ Search={'ACTIVE' if is_cpp_search_available() else 'FALLBACK'} | "
-        f"Stockfish={'OK' if STATE.stockfish_path else 'MISSING'}"
+        f"Stockfish={'OK' if STATE.stockfish_path else 'MISSING'} | "
+        f"DB={STATE.db.backend_name.upper()}"
     )
     yield
 
@@ -178,7 +193,66 @@ async def health_check():
         "cpp_search_active": is_cpp_search_available(),
         "stockfish_available": STATE.stockfish_path is not None,
         "active_pvp_rooms": STATE.rooms.active_count() if STATE.rooms else 0,
+        "db_backend": STATE.db.backend_name if STATE.db else "unknown",
     }
+
+def _resolve_optional_user(authorization: Optional[str]) -> Optional[dict]:
+    token = extract_bearer_token(authorization)
+    payload = verify_access_token(token)
+    if not payload or STATE.db is None:
+        return None
+    return STATE.db.get_user_by_id(payload["sub"])
+
+
+@app.post("/api/auth/register", response_model=AuthResponse)
+async def api_register(req: AuthRequest):
+    assert STATE.db is not None
+    try:
+        username = validate_username(req.username)
+        password = validate_password(req.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    pw_hash = await asyncio.to_thread(hash_password, password)
+    try:
+        user = await asyncio.to_thread(STATE.db.create_user, username, pw_hash)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+    token = create_access_token(user["id"], user["username"])
+    return AuthResponse(token=token, user=UserPublic(**user))
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+async def api_login(req: AuthRequest):
+    assert STATE.db is not None
+    user_row = await asyncio.to_thread(
+        STATE.db.get_user_by_username, req.username, True
+    )
+    if not user_row or not await asyncio.to_thread(
+        verify_password, req.password, user_row["password_hash"]
+    ):
+        raise HTTPException(
+            status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu."
+        )
+    user_public = {k: v for k, v in user_row.items() if k != "password_hash"}
+    token = create_access_token(user_public["id"], user_public["username"])
+    return AuthResponse(token=token, user=UserPublic(**user_public))
+
+
+@app.get("/api/auth/me", response_model=UserPublic)
+async def api_auth_me(authorization: Optional[str] = Header(default=None)):
+    user = await asyncio.to_thread(_resolve_optional_user, authorization)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Phiên đăng nhập không hợp lệ hoặc đã hết hạn.")
+    return UserPublic(**user)
+
+
+@app.get("/api/leaderboard", response_model=List[UserPublic])
+async def api_leaderboard(limit: int = Query(default=10, ge=1, le=50)):
+    assert STATE.db is not None
+    rows = await asyncio.to_thread(STATE.db.list_leaderboard, limit)
+    return [UserPublic(**r) for r in rows]
 
 @app.get("/api/meta")
 async def get_arena_metadata():
@@ -396,6 +470,7 @@ async def ws_pvp_room(
     room_id: str,
     token: Optional[str] = Query(default=None),
     name: Optional[str] = Query(default=None),
+    auth_token: Optional[str] = Query(default=None),
 ):
     assert STATE.rooms is not None
     room = STATE.rooms.get_room(room_id)
@@ -403,8 +478,14 @@ async def ws_pvp_room(
         await websocket.close(code=4004, reason="Room not found")
         return
 
+    ws_user_id: Optional[str] = None
+    if auth_token:
+        payload = verify_access_token(auth_token)
+        if payload:
+            ws_user_id = payload.get("sub")
+
     await websocket.accept()
-    join_info = await room.join(websocket, token=token, name=name)
+    join_info = await room.join(websocket, token=token, name=name, user_id=ws_user_id)
     role = join_info["role"]
 
     try:
@@ -421,9 +502,18 @@ async def api_list_games(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     mode: Optional[str] = Query(default=None),
+    mine: bool = Query(default=False),
+    authorization: Optional[str] = Header(default=None),
 ):
     assert STATE.db is not None
-    return await asyncio.to_thread(STATE.db.list_games, limit, offset, mode)
+    filter_uid: Optional[str] = None
+    if mine:
+        user = await asyncio.to_thread(_resolve_optional_user, authorization)
+        if user is None:
+            return []
+        filter_uid = user["id"]
+    return await asyncio.to_thread(STATE.db.list_games, limit, offset, mode, filter_uid)
+
 
 @app.get("/api/games/{game_id}", response_model=GameDetail)
 async def api_get_game(game_id: str):
@@ -433,42 +523,84 @@ async def api_get_game(game_id: str):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy ván đấu '{game_id}'.")
     return game
 
+
 @app.post("/api/games")
-async def api_save_game(req: SaveGameRequest):
+async def api_save_game(
+    req: SaveGameRequest,
+    authorization: Optional[str] = Header(default=None),
+):
     assert STATE.db is not None
     tc_sec = TIME_CONTROLS.get(req.time_control, TIME_CONTROLS["blitz"])["initial_sec"]
-    game_id = await asyncio.to_thread(
-        STATE.db.save_game,
-        req.mode,
-        req.white_name,
-        req.black_name,
-        req.difficulty,
-        req.time_control,
-        req.result,
-        req.termination,
-        req.moves,
-        req.pgn,
-        tc_sec,
-    )
-    return {"id": game_id, "status": "saved"}
+
+    def _save_and_rate():
+        user = _resolve_optional_user(authorization)
+        white_uid: Optional[str] = None
+        black_uid: Optional[str] = None
+        white_delta: Optional[int] = None
+        black_delta: Optional[int] = None
+        elo_delta: Optional[int] = None
+        updated_user: Optional[dict] = None
+
+        if user is not None and req.mode == "ai":
+            p_color = req.player_color
+            if p_color is None:
+                p_color = "black" if "chessllm" in req.white_name.lower() else "white"
+            if p_color == "white":
+                white_uid = user["id"]
+            else:
+                black_uid = user["id"]
+
+            if req.result in ("1-0", "0-1", "1/2-1/2") and len(req.moves) >= 2:
+                resolved_diff = resolve_difficulty(req.difficulty or "club")
+                opp_elo = int(DIFFICULTY_PROFILES[resolved_diff].get("elo_target", 1500))
+                if req.result == "1/2-1/2":
+                    score, outcome = 0.5, "draw"
+                elif (req.result == "1-0" and p_color == "white") or (
+                    req.result == "0-1" and p_color == "black"
+                ):
+                    score, outcome = 1.0, "win"
+                else:
+                    score, outcome = 0.0, "loss"
+                elo_delta = calculate_elo_delta(user["elo"], opp_elo, score)
+                updated_user = STATE.db.update_user_after_game(
+                    user["id"], elo_delta, outcome
+                )
+                if p_color == "white":
+                    white_delta = elo_delta
+                else:
+                    black_delta = elo_delta
+
+        gid = STATE.db.save_game(
+            mode=req.mode,
+            white_name=req.white_name,
+            black_name=req.black_name,
+            difficulty=req.difficulty,
+            time_control=req.time_control,
+            result=req.result,
+            termination=req.termination,
+            moves_uci=req.moves,
+            pgn=req.pgn,
+            time_control_sec=tc_sec,
+            white_user_id=white_uid,
+            black_user_id=black_uid,
+            white_elo_delta=white_delta,
+            black_elo_delta=black_delta,
+        )
+        return gid, elo_delta, updated_user
+
+    game_id, elo_delta, updated_user = await asyncio.to_thread(_save_and_rate)
+    resp_data = {"id": game_id, "status": "saved"}
+    if elo_delta is not None:
+        resp_data["elo_delta"] = elo_delta
+    if updated_user is not None:
+        resp_data["user"] = updated_user
+    return resp_data
+
 
 @app.delete("/api/games/{game_id}")
 async def api_delete_game(game_id: str):
     assert STATE.db is not None
-
-    def _delete():
-        if hasattr(STATE.db, "delete_game"):
-            return STATE.db.delete_game(game_id)
-        import sqlite3
-        db_path = getattr(STATE.db, "db_path", None)
-        if not db_path:
-            return False
-        with sqlite3.connect(str(db_path)) as conn:
-            cur = conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
-            conn.commit()
-            return cur.rowcount > 0
-
-    deleted = await asyncio.to_thread(_delete)
+    deleted = await asyncio.to_thread(STATE.db.delete_game, game_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy ván đấu '{game_id}'.")
     return {"id": game_id, "status": "deleted"}

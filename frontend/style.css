@@ -1045,3 +1045,203 @@ body.is-lobby .container {
   .moves-table-wrap, .review-table-wrap, .games-list { max-height: 280px; }
   .form-row-2 { grid-template-columns: 1fr; }
 }
+
+
+/* ===== TÀI KHOẢN, HỒ SƠ ELO & LỊCH SỬ CÁ NHÂN (v2.2) ===== */
+.auth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.auth-pill.is-logged-in {
+  border-color: rgba(129, 182, 76, 0.45);
+  background: rgba(129, 182, 76, 0.14);
+  color: #e6f5d5;
+}
+.puzzle-auth-float {
+  position: absolute;
+  top: 20px;
+  right: 68px;
+  z-index: 20;
+}
+.auth-card, .profile-card {
+  width: min(420px, 92vw);
+  text-align: left;
+}
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 4px;
+  border-radius: 10px;
+  margin: 14px 0;
+}
+.auth-tab {
+  background: transparent;
+  border: none;
+  color: var(--text-muted, #a8a49c);
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.auth-tab.active {
+  background: rgba(129, 182, 76, 0.22);
+  color: #f4f1ea;
+}
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.auth-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.auth-note {
+  font-size: 12px;
+  margin: 0;
+  text-align: center;
+}
+.profile-elo-hero {
+  margin: 14px 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(129, 182, 76, 0.12);
+  border: 1px solid rgba(129, 182, 76, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.profile-elo-val {
+  font-size: 26px;
+  font-weight: 800;
+  color: #a7db72;
+}
+.profile-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.profile-stat {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  padding: 8px 6px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.profile-stat span {
+  font-size: 11px;
+  color: var(--text-muted, #a8a49c);
+}
+.profile-stat strong {
+  font-size: 16px;
+  color: #f4f1ea;
+}
+.profile-stat.stat-win strong { color: #a7db72; }
+.profile-stat.stat-loss strong { color: #f87171; }
+.profile-lb-section {
+  margin-top: 8px;
+}
+.profile-lb-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted, #a8a49c);
+  margin-bottom: 6px;
+}
+.leaderboard-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.lb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 13px;
+}
+.lb-row.is-me {
+  background: rgba(129, 182, 76, 0.16);
+  border: 1px solid rgba(129, 182, 76, 0.35);
+}
+.elo-delta-badge {
+  display: inline-block;
+  margin: 8px auto 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.elo-delta-badge.pos {
+  background: rgba(129, 182, 76, 0.18);
+  color: #a7db72;
+  border: 1px solid rgba(129, 182, 76, 0.45);
+}
+.elo-delta-badge.neg {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+.elo-delta-badge.neu {
+  background: rgba(255, 255, 255, 0.08);
+  color: #d6d3cd;
+}
+.history-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.history-filter-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  padding: 2px;
+  border-radius: 8px;
+}
+.history-tab {
+  background: transparent;
+  border: none;
+  color: var(--text-muted, #a8a49c);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.history-tab.active {
+  background: rgba(129, 182, 76, 0.25);
+  color: #f4f1ea;
+}
+.elo-mini-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-left: 6px;
+  font-weight: 700;
+}
+.elo-mini-tag.pos { background: rgba(129, 182, 76, 0.18); color: #a7db72; }
+.elo-mini-tag.neg { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
