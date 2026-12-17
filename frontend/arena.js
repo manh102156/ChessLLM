@@ -1008,8 +1008,8 @@ function syncBoardAndHUD() {
     ? (app.lab.llmColor || 'white')
     : (app.playerColor || 'white');
   const rightColor = leftColor === 'white' ? 'black' : 'white';
-  const leftScore = leftColor === 'white' ? sc[0] : sc[1];
-  const rightScore = rightColor === 'white' ? sc[0] : sc[1];
+  const leftScore = sc[0];
+  const rightScore = sc[1];
   document.getElementById('arena-left-name').textContent = names[leftColor];
   document.getElementById('arena-left-color').textContent = leftColor === 'white' ? '(Trắng)' : '(Đen)';
   document.getElementById('arena-right-name').textContent = names[rightColor];
@@ -1182,11 +1182,14 @@ function closeWebSocket() {
 
 function recordSessionScore(modeKey, result) {
   if (!app.scores[modeKey]) app.scores[modeKey] = [0, 0];
-  if (result === '1-0') app.scores[modeKey][0] += 1;
-  else if (result === '0-1') app.scores[modeKey][1] += 1;
-  else if (result === '1/2-1/2') {
+  const leftColor = modeKey === 'sf_vs_llm' ? (app.lab.llmColor || 'white') : (app.playerColor || 'white');
+  if (result === '1/2-1/2') {
     app.scores[modeKey][0] += 0.5;
     app.scores[modeKey][1] += 0.5;
+  } else if ((result === '1-0' && leftColor === 'white') || (result === '0-1' && leftColor === 'black')) {
+    app.scores[modeKey][0] += 1;
+  } else if (result === '1-0' || result === '0-1') {
+    app.scores[modeKey][1] += 1;
   }
 }
 
